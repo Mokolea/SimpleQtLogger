@@ -28,7 +28,7 @@ mkdir -p examples/build-gui && cd examples/build-gui
 qmake CONFIG+=debug ../TestSimpleQtLoggerGui && make && ./TestSimpleQtLoggerGui
 ```
 
-Use `qmake6` (or `qmake -qt=qt6`) to build against Qt 6. Each `.pro` adds `../../simpleQtLogger.cpp` to SOURCES and `../..` to INCLUDEPATH. Only debug builds add `-Wextra` (`QMAKE_CXXFLAGS_DEBUG`), so pass `CONFIG+=debug` when you check for warnings. Recent commits focus on removing compiler warnings, so new code should build warning-free.
+Use `qmake6` (or `qmake -qt=qt6`) to build against Qt 6. Each `.pro` adds `../../simpleQtLogger.cpp` to SOURCES and `../..` to INCLUDEPATH. Only debug builds add `-Wall -Wextra -pedantic-errors -Wwrite-strings` (`QMAKE_CXXFLAGS_DEBUG`, not with MSVC), so pass `CONFIG+=debug` when you check for warnings. Recent commits focus on removing compiler warnings, so new code should build warning-free.
 
 Run a single unit test by naming it, e.g. `./TestSimpleQtLoggerUnit file_rolling` (`-functions` lists them). The tests (`tests/TestSimpleQtLoggerUnit/tst_simpleQtLogger.cpp`) create a fresh logger in `init()` and reset all run-time globals. They watch messages through the signal sink (with `Qt::DirectConnection`) and through log-files in a `QTemporaryDir`. They start file rolling without waiting 5 s by calling the private slot `slotCheckLogFileActivity` with `QMetaObject::invokeMethod`. Add a test there for each behavior change or bug fix. The tests need Qt 5.3 or later, but the library itself still has to build with Qt 4.8.
 

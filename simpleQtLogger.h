@@ -94,7 +94,6 @@
    - add and remove user-defined sinks (derived from Sink) at run-time
    - L_FUNC/LS_FUNC: don't create the stack-object, and don't format the LS_FUNC text,
      if function-logging is disabled at run-time
-   - build warning-free with -Wall -Wextra -pedantic-errors -Wwrite-strings (debug builds only use -Wextra so far)
    - ideas, maybe not:
      - prefix messages with the current stack-depth ("...|") if ENABLE_FUNCTION_STACK_TRACE is enabled
      - buffer messages and write them on idle-time (then also flush periodically)
@@ -102,6 +101,7 @@
      - do all file-operations in a worker-thread
 
   Done list (newest first):
+   - debug builds warning-free with -Wall -Wextra -pedantic-errors -Wwrite-strings
    - TAG <TID32> removed; <TID> is correct on 32-bit platforms too (no sign-extension)
    - Qt Test unit tests (tests/TestSimpleQtLoggerUnit)
    - syslog sink also on macOS (os_log: FATAL --> Fault, ERROR --> Error in Console.app)

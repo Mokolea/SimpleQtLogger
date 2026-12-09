@@ -12,7 +12,7 @@ CONFIG -= app_bundle
 
 TEMPLATE = app
 
-QMAKE_CXXFLAGS_DEBUG += -Wextra
+!msvc: QMAKE_CXXFLAGS_DEBUG += -Wall -Wextra -pedantic-errors -Wwrite-strings
 
 # the qDebug sink is disabled at compile-time by default
 DEFINES += ENABLE_SQTL_LOG_SINK_QDEBUG=1
