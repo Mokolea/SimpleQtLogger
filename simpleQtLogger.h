@@ -81,33 +81,43 @@
    - FUNCTION --> LOG_INFO (6),    Info
    - INTERNAL --> LOG_INFO (6),    Info
 
-  TODO:
-   - enhance log-format (TAG <TEXT>) by adding a flexible layout configurable with pattern string
-   - trimming (removing of whitespace) selectable, at least for at the start of log-message
-   - idea: have messages optional prefixed with current stack-depth "...|" if ENABLE_FUNCTION_STACK_TRACE enabled --> maybe not
-   - provide to add/remove user defined sinks
-   - optimize function-log macro to not create a stack-object according to ENABLE_FUNCTION_STACK_TRACE
-   - enable pedantic-errors, check for no compiler warnings, use e.g.: -Wall -Wextra -Werror -pedantic-errors -Wwrite-strings
-   - maybe allow message-buffering, processing on idle-time
-   - maybe flush periodically on idle-time
-   - maybe do file rolling (check file size periodically) on idle-time
-   - maybe do all file-operations in worker-thread
+  TODO list:
+   - log-format: fixed or maximum width per TAG, given in the TAG, e.g. <FUNC:-30> (left-aligned,
+     padded to 30) or <TEXT:120> (cut to 120, ending in "..." to show it was cut)
+   - log-format: indent the continuation lines of a multi-line <TEXT> (or escape the newlines),
+     so every log line starts with <TS>/<LL>
+   - log-format: option for <FILE> to show only the base name instead of the full path
+   - log-format: more TAGs, e.g. <TS> with selectable date format or UTC, <ELAPSED> (ms since start),
+     <PID>, <LEVEL> (long name like WARN, ERROR), <DEPTH> (function stack depth)
+   - make trimming of the log-message selectable for all sinks (console only has ENABLE_CONSOLE_TRIMMED),
+     at least for leading whitespace
+   - add and remove user-defined sinks (derived from Sink) at run-time
+   - L_FUNC/LS_FUNC: don't create the stack-object, and don't format the LS_FUNC text,
+     if function-logging is disabled at run-time
+   - build warning-free with -Wall -Wextra -pedantic-errors -Wwrite-strings (debug builds only use -Wextra so far)
+   - ideas, maybe not:
+     - prefix messages with the current stack-depth ("...|") if ENABLE_FUNCTION_STACK_TRACE is enabled
+     - buffer messages and write them on idle-time (then also flush periodically)
+     - check the log-file size for rolling on idle-time instead of the timer
+     - do all file-operations in a worker-thread
 
-  Done:
-   - removed TAG <TID32>; <TID> is correct on 32-bit platforms too (no sign-extension)
+  Done list (newest first):
+   - TAG <TID32> removed; <TID> is correct on 32-bit platforms too (no sign-extension)
+   - Qt Test unit tests (tests/TestSimpleQtLoggerUnit)
    - syslog sink also on macOS (os_log: FATAL --> Fault, ERROR --> Error in Console.app)
-   - retry opening the log-file (every activity check) if it failed, e.g. during rolling
-   - keep a single activity-check timer per file-log (setLogFileName() can be called again)
-   - open the syslog connection only when the syslog sink is used
-   - add hexdump
-   - add log sink syslog to send messages to the system logger (Linux only)
-   - log forwarding by emitting a Qt signal
-   - think about environment variable to specify log-file directory, os independent solution
-      --> do it outside of SimpleQtLogger by using the QProcessEnvironment class
-   - have multiple log-files (sink rolling file appender) with different log-levels, rotation-size, ...
-   - set (enable/disable) log-levels per sink
-   - add different set of log macros to compose messages using stream operator
-   - continuous integration using Travis CI: created a .travis.yml
+   - retry opening the log-file on every activity check if it failed, e.g. during rolling
+   - a single activity-check timer per file-log, also if setLogFileName() is called again
+   - syslog connection opened only when the syslog sink is used
+   - Qt 6 support
+   - hexdump of a QByteArray: SimpleQtLogger::toHexdump()
+   - syslog sink to send messages to the system logger (Linux)
+   - log forwarding by emitting a Qt signal (signal sink)
+   - log-file directory from an environment variable: not part of SimpleQtLogger,
+     the application can use QProcessEnvironment
+   - multiple log-files (rolling file sinks) with different log-levels, rotation-size, ...
+   - log-levels enabled/disabled per sink
+   - LS_* macros to compose messages with the stream operator
+   - continuous integration with Travis CI (.travis.yml, legacy, no longer used)
 
   Tested using:
    - Qt 6.12.0 macOS 15.8.3 (Apple clang 17.0.0, x86_64)
