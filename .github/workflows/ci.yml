@@ -31,7 +31,7 @@ jobs:
       QMAKE_ARGS: CONFIG+=debug QMAKE_CXXFLAGS_DEBUG+=-Werror
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Qt (Linux)
         if: runner.os == 'Linux'
@@ -43,7 +43,7 @@ jobs:
         if: runner.os == 'macOS'
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.*'
+          version: '6.12.*'
           cache: true
 
       - name: Qt version
