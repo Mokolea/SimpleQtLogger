@@ -21,6 +21,7 @@
    - thread-safe use of log-macros
    - specify log-format
    - log-file encoding: utf-8
+   - Qt message handler: qDebug(), qWarning(), ... and QML/JS console.log(), ... to the sinks (needs Qt 5.0)
 
   Restrictions:
    - log-file name has to end with: ".log"
@@ -53,6 +54,14 @@
       simpleqtlogger::SimpleQtLogger::getInstance()->setLogLevels_file(simpleqtlogger::ENABLE_LOG_LEVELS);
    - set log-filters using regular expressions (needs Qt 5.0):
       simpleqtlogger::SimpleQtLogger::getInstance()->addLogFilter_file(QRegularExpression("..."));
+   - forward Qt messages (qDebug(), qInfo(), qWarning(), qCritical(), qFatal()), also from QML/JS
+     (console.debug/log() --> DEBUG, console.info() --> INFO, console.warn() --> WARNING, console.error() --> ERROR),
+     to the sinks (needs Qt 5.0):
+      simpleqtlogger::SimpleQtLogger::installMessageHandler();
+      simpleqtlogger::ENABLE_LOG_LEVELS.logLevel_DEBUG = true; // qDebug() and console.log() are DEBUG
+     <FUNC>, <FILE> and <LINE> are only set in debug builds (or with QT_MESSAGELOGCONTEXT); for QML, <FILE> is the .qml URL.
+     SimpleQtLogger's own Qt messages (qDebug sink, log-file state) and messages while there is no logger instance
+     go to the previous message handler. uninstallMessageHandler() restores it.
    - set main task (widget) as parent object for the logger instance (example):
       simpleqtlogger::SimpleQtLogger::getInstance()->setParent(task);
    - see also main.cpp in examples, especially for how to use multiple log-files
@@ -105,6 +114,7 @@
        the application can use QProcessEnvironment
 
   Done list (newest first):
+   - Qt message handler: forward qDebug(), qWarning(), ... and QML/JS console.*() to the sinks (installMessageHandler())
    - continuous integration with GitHub Actions (Linux Qt 5/6, macOS Qt 6)
    - debug builds warning-free with -Wall -Wextra -pedantic-errors -Wwrite-strings
    - a single Sink::formatMessage() expands the log-format TAGs for all sinks
@@ -170,8 +180,8 @@
 #  endif
 #endif
 
-#define SQTL_VERSION_STR   "1.4.0"
-#define SQTL_VERSION       0x010400   // Version is: (major << 16) + (minor << 8) + patch
+#define SQTL_VERSION_STR   "1.5.0"
+#define SQTL_VERSION       0x010500   // Version is: (major << 16) + (minor << 8) + patch
 // SQTL_VERSION_CHECK can be used like: #if (SQTL_VERSION >= SQTL_VERSION_CHECK(1, 3, 0))
 #define SQTL_VERSION_CHECK(major,minor,patch)   ((major<<16)|(minor<<8)|(patch))
 
@@ -615,6 +625,14 @@ class SimpleQtLogger : public QObject
     static QString timeStamp();
     static QString threadId();
     static QString toHexdump(const QByteArray& ba);
+
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
+    // Qt message handler: forward Qt messages (qDebug(), qInfo(), qWarning(), qCritical(), qFatal(), also QML/JS console.*()) to the sinks
+    static void installMessageHandler(); // the previous handler gets the messages while no logger instance exists, and SimpleQtLogger's own diagnostics
+    static void uninstallMessageHandler(); // restores the previous handler
+    static bool isMessageHandlerInstalled();
+    static LogLevel logLevelFromMsgType(QtMsgType type); // QtDebugMsg: DEBUG, QtInfoMsg: INFO, QtWarningMsg: WARNING, QtCriticalMsg: ERROR, QtFatalMsg: FATAL
+#endif
 
     // log-functions used by log-macros are thread-safe
     void log(const QString& text, LogLevel logLevel, const QString& functionName, const char* fileName, unsigned int lineNumber);

@@ -145,6 +145,16 @@ class TestSimpleQtLogger : public QObject
     void syslog_openedLazilyWithName();
     void syslog_gating();
 
+    // Qt message handler (qDebug(), qWarning(), ..., QML console.*())
+    void msgHandler_levelMapping();
+    void msgHandler_forwardsToSinks();
+    void msgHandler_context();
+    void msgHandler_installTwiceAndUninstall();
+    void msgHandler_withoutInstance();
+    void msgHandler_noLoopWithQDebugSink();
+    void msgHandler_ownDiagnosticsBypass();
+    void msgHandler_fromWorkerThread();
+
   private:
     SinkFileLog* fileSink(int index) const;
     void checkFileActivity(int index = 0) const;
@@ -195,6 +205,7 @@ void TestSimpleQtLogger::init()
 
 void TestSimpleQtLogger::cleanup()
 {
+  SimpleQtLogger::uninstallMessageHandler(); // back to the Qt Test handler
   delete SimpleQtLogger::getInstance(); // closes the log-files
   _logger = 0; // TODO use C++11 nullptr
   delete _receiver;
@@ -987,6 +998,137 @@ void TestSimpleQtLogger::syslog_gating()
   L_WARN("unit test: syslog sink passed level and filter");
   QVERIFY(sink->isOpened());
 #endif
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void TestSimpleQtLogger::msgHandler_levelMapping()
+{
+  QCOMPARE(SimpleQtLogger::logLevelFromMsgType(QtDebugMsg), LogLevel_DEBUG);
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 5, 0))
+  QCOMPARE(SimpleQtLogger::logLevelFromMsgType(QtInfoMsg), LogLevel_INFO);
+#endif
+  QCOMPARE(SimpleQtLogger::logLevelFromMsgType(QtWarningMsg), LogLevel_WARNING);
+  QCOMPARE(SimpleQtLogger::logLevelFromMsgType(QtCriticalMsg), LogLevel_ERROR);
+  QCOMPARE(SimpleQtLogger::logLevelFromMsgType(QtFatalMsg), LogLevel_FATAL);
+}
+
+void TestSimpleQtLogger::msgHandler_forwardsToSinks()
+{
+  QVERIFY(!SimpleQtLogger::isMessageHandlerInstalled());
+  SimpleQtLogger::installMessageHandler();
+  QVERIFY(SimpleQtLogger::isMessageHandlerInstalled());
+
+  qDebug("debug off by default");
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 5, 0))
+  qInfo("info");
+#else
+  _logger->log("info", LogLevel_INFO, "", "", 0);
+#endif
+  qWarning("warning");
+  qCritical("critical");
+  ENABLE_LOG_LEVELS.logLevel_DEBUG = true;
+  qDebug() << "debug" << 42;
+  ENABLE_LOG_LEVELS.logLevel_WARNING = false;
+  qWarning("warning off");
+
+  QCOMPARE(_receiver->messages, QStringList() << "I|info" << "W|warning" << "E|critical" << "D|debug 42");
+  QCOMPARE(_receiver->levels, QList<int>() << LogLevel_INFO << LogLevel_WARNING << LogLevel_ERROR << LogLevel_DEBUG);
+}
+
+void TestSimpleQtLogger::msgHandler_context()
+{
+  _logger->setLogFormat_signal("<TEXT>|<FILE>:<LINE>|<FUNC>", "");
+  SimpleQtLogger::installMessageHandler();
+
+  const int line = __LINE__ + 1;
+  qWarning("with context");
+
+  QCOMPARE(_receiver->messages.size(), 1);
+#ifdef QT_MESSAGELOGCONTEXT
+  // QMessageLogContext is filled in debug builds
+  QVERIFY2(_receiver->messages[0].startsWith("with context|"), qPrintable(_receiver->messages[0]));
+  QVERIFY2(_receiver->messages[0].contains(QString("tst_simpleQtLogger.cpp:%1|").arg(line)), qPrintable(_receiver->messages[0]));
+  QVERIFY2(_receiver->messages[0].contains("msgHandler_context"), qPrintable(_receiver->messages[0]));
+#else
+  Q_UNUSED(line);
+#endif
+}
+
+void TestSimpleQtLogger::msgHandler_installTwiceAndUninstall()
+{
+  SimpleQtLogger::installMessageHandler();
+  SimpleQtLogger::installMessageHandler(); // no-op, keeps the Qt Test handler as previous handler
+  qWarning("forwarded");
+  SimpleQtLogger::uninstallMessageHandler();
+  QVERIFY(!SimpleQtLogger::isMessageHandlerInstalled());
+  SimpleQtLogger::uninstallMessageHandler(); // no-op
+
+  QTest::ignoreMessage(QtWarningMsg, "back to Qt Test");
+  qWarning("back to Qt Test");
+
+  QCOMPARE(_receiver->messages, QStringList() << "W|forwarded");
+}
+
+void TestSimpleQtLogger::msgHandler_withoutInstance()
+{
+  SimpleQtLogger::installMessageHandler();
+  delete _logger;
+  _logger = 0; // TODO use C++11 nullptr
+  QVERIFY(!SimpleQtLogger::getInstance());
+
+  // without a logger, the messages go to the previous handler
+  QTest::ignoreMessage(QtWarningMsg, "no logger");
+  qWarning("no logger");
+}
+
+void TestSimpleQtLogger::msgHandler_noLoopWithQDebugSink()
+{
+  ENABLE_LOG_SINK_QDEBUG = true;
+  _logger->setLogFormat_qDebug("qDebug-sink|<LL>|<TEXT>", "");
+
+  qDebugMessages.clear();
+  previousMessageHandler = qInstallMessageHandler(collectingMessageHandler);
+  SimpleQtLogger::installMessageHandler(); // previous handler: collectingMessageHandler
+  L_WARN("macro");
+  qWarning("forwarded"); // qDebug sink output inside the handler: Qt itself prints it directly (re-entry guard)
+  SimpleQtLogger::uninstallMessageHandler();
+  qInstallMessageHandler(previousMessageHandler);
+
+  // the qDebug sink output bypasses the handler and goes to the previous handler, not back into the sinks
+  QCOMPARE(qDebugMessages, QStringList() << "qDebug-sink|W|macro");
+  QCOMPARE(_receiver->messages, QStringList() << "W|macro" << "W|forwarded");
+}
+
+void TestSimpleQtLogger::msgHandler_ownDiagnosticsBypass()
+{
+  SimpleQtLogger::installMessageHandler();
+
+  // SimpleQtLogger's own warnings go to the previous handler, not into the sinks
+  QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Name of log-file not ending with '.log'"));
+  QVERIFY(!_logger->setLogFileName(_tmpDir->path() + "/app.txt", 1000, 1));
+
+  QVERIFY(_receiver->messages.isEmpty());
+}
+
+void TestSimpleQtLogger::msgHandler_fromWorkerThread()
+{
+  class WarnThread : public QThread
+  {
+    protected:
+      void run()
+      {
+        qWarning("from worker");
+      }
+  };
+
+  SimpleQtLogger::installMessageHandler();
+  WarnThread thread;
+  thread.start();
+  QVERIFY(thread.wait(5000));
+
+  // queued to the sinks like the log-macros
+  QTRY_COMPARE(_receiver->messages, QStringList() << "W|from worker");
 }
 
 // -------------------------------------------------------------------------------------------------

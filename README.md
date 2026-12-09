@@ -22,9 +22,30 @@ Simple rolling file logger for C++ applications using the [Qt Framework](https:/
  - thread-safe use of log-macros
  - specify log-format
  - log-file encoding: utf-8
+ - Qt message handler: `qDebug()`, `qWarning()`, ... and QML/JS `console.log()`, ... to the sinks (needs Qt 5.0)
 
 ## Usage
 Just see the comments in [simpleQtLogger.h](simpleQtLogger.h) and the [examples](examples).
+
+## Qt Quick / QML
+The library needs only Qt Core, so it works the same in Qt Quick (`QGuiApplication`) and Qt Widgets applications. To get the messages of QML/JS `console.*()` (and of `qDebug()`, `qWarning()`, ... in C++) into the log, install the message handler after creating the logger:
+```cpp
+simpleqtlogger::SimpleQtLogger::createInstance(qApp)->setLogFileName("app.log", 10*1024*1024, 20);
+simpleqtlogger::SimpleQtLogger::installMessageHandler();
+simpleqtlogger::ENABLE_LOG_LEVELS.logLevel_DEBUG = true; // console.log() and qDebug() are DEBUG
+```
+
+| Qt message | QML/JS | Log-level |
+| :--- | :--- | :--- |
+| `qDebug()` | `console.debug()`, `console.log()` | DEBUG |
+| `qInfo()` | `console.info()` | INFO |
+| `qWarning()` | `console.warn()`, QML warnings | WARNING |
+| `qCritical()` | `console.error()` | ERROR |
+| `qFatal()` | - | FATAL |
+
+`<FUNC>`, `<FILE>` and `<LINE>` are only set in debug builds (or with `QT_MESSAGELOGCONTEXT`). For QML, `<FILE>` is the URL of the `.qml` file. SimpleQtLogger's own Qt messages (qDebug sink, log-file state), and messages while there is no logger instance, go to the previous message handler. `uninstallMessageHandler()` restores it.
+
+To show log messages in a QML view, connect the signal sink (`connectSinkSignalLog()`) to a C++ object that exposes them to QML, e.g. as a list model.
 
 ## Tests
 Unit tests (Qt Test) are in [tests](tests), with a list of what they cover.

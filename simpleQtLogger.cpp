@@ -17,9 +17,43 @@
 #if (QT_VERSION >= QT_VERSION_CHECK(5, 4, 0))
 #include <QElapsedTimer>
 #endif
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
+#include <QThreadStorage>
+#include <cstdio>
+#endif
 
 namespace simpleqtlogger
 {
+
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
+// Qt messages sent by SimpleQtLogger itself (qDebug sink, log-file state and errors) bypass the installed
+// message handler, so they don't loop back into the sinks (counter per thread, nesting allowed)
+struct MessageHandlerBypassCount {
+  int count;
+  MessageHandlerBypassCount() : count(0) {} // non-trivial type for QThreadStorage (no C++11 thread_local)
+};
+static QThreadStorage<MessageHandlerBypassCount> messageHandlerBypassCount;
+
+class MessageHandlerBypass
+{
+  public:
+    MessageHandlerBypass()
+    {
+      ++messageHandlerBypassCount.localData().count;
+    }
+    ~MessageHandlerBypass()
+    {
+      --messageHandlerBypassCount.localData().count;
+    }
+    static bool active()
+    {
+      return messageHandlerBypassCount.hasLocalData() && messageHandlerBypassCount.localData().count > 0;
+    }
+};
+#define SQTL_MESSAGE_HANDLER_BYPASS   MessageHandlerBypass _sqtl_bypass_
+#else
+#define SQTL_MESSAGE_HANDLER_BYPASS   /* nop */
+#endif
 
 /* Log-sinks */
 bool ENABLE_LOG_SINK_FILE = true;
@@ -296,6 +330,7 @@ void SinkQDebugLog::slotLog(const QString& ts, const QString& tid, const QString
     return;
   }
 
+  SQTL_MESSAGE_HANDLER_BYPASS; // no loop through an installed message handler
   qDebug("%s", formatMessage(ts, tid, text, logLevel, functionName, fileName, lineNumber).toStdString().c_str());
 }
 
@@ -488,6 +523,7 @@ SinkFileLog::~SinkFileLog()
 bool SinkFileLog::setLogFileName(const QString& logFileName, unsigned int logFileRotationSize, unsigned int logFileMaxNumber)
 {
   // qDebug("SinkFileLog::setLogFileName");
+  SQTL_MESSAGE_HANDLER_BYPASS; // log-file state and errors go to the previous message handler
 
   // check valid log-file name ending
   if (logFileName.right(4) != ".log") {
@@ -544,6 +580,7 @@ void SinkFileLog::slotLog(const QString& ts, const QString& tid, const QString& 
 bool SinkFileLog::checkLogFileOpen()
 {
   // qDebug("SinkFileLog::checkLogFileOpen");
+  SQTL_MESSAGE_HANDLER_BYPASS; // log-file state and errors go to the previous message handler
 
   // check close and open log file
   if (_logFile) {
@@ -597,6 +634,7 @@ static QString rolledLogFileName(const QString& logFileName, unsigned int number
 void SinkFileLog::checkLogFileRolling()
 {
   // qDebug("SinkFileLog::checkLogFileRolling");
+  SQTL_MESSAGE_HANDLER_BYPASS; // log-file state and errors go to the previous message handler
 
   if (!_logFile) {
     return;
@@ -1062,6 +1100,104 @@ void SimpleQtLogger::log(const QString& text, LogLevel logLevel, const QString& 
 
   emit signalLog(timeStamp(), threadId(), text, logLevel, functionName, fileName, lineNumber);
 }
+
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
+static bool messageHandlerInstalled = false;
+static QtMessageHandler previousMessageHandler = 0; // TODO use C++11 nullptr
+
+static void callPreviousMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& msg)
+{
+  if (previousMessageHandler) {
+    previousMessageHandler(type, context, msg);
+  }
+  else {
+    fprintf(stderr, "%s\n", msg.toLocal8Bit().constData()); // older Qt 5 returns no default handler
+    fflush(stderr);
+  }
+}
+
+// compile-time log-level (hard), as checked by the log-macros
+static bool logLevelEnabledHard(LogLevel logLevel)
+{
+  switch (logLevel) {
+  case LogLevel_FATAL:
+    return ENABLE_SQTL_LOG_LEVEL_FATAL > 0;
+  case LogLevel_ERROR:
+    return ENABLE_SQTL_LOG_LEVEL_ERROR > 0;
+  case LogLevel_WARNING:
+    return ENABLE_SQTL_LOG_LEVEL_WARNING > 0;
+  case LogLevel_INFO:
+    return ENABLE_SQTL_LOG_LEVEL_INFO > 0;
+  case LogLevel_DEBUG:
+    return ENABLE_SQTL_LOG_LEVEL_DEBUG > 0;
+  default:
+    return true; // not mapped from Qt messages
+  }
+}
+
+static void messageHandler(QtMsgType type, const QMessageLogContext& context, const QString& msg)
+{
+  SimpleQtLogger* logger = SimpleQtLogger::getInstance();
+  if (!logger || MessageHandlerBypass::active()) {
+    callPreviousMessageHandler(type, context, msg);
+    return;
+  }
+
+  LogLevel logLevel = SimpleQtLogger::logLevelFromMsgType(type);
+  if (logLevelEnabledHard(logLevel) && ENABLE_LOG_LEVELS.enabled(logLevel)) {
+    // context is only filled in debug builds (or with QT_MESSAGELOGCONTEXT); QML gives the .qml file
+    logger->log(msg, logLevel, QString::fromUtf8(context.function ? context.function : ""), context.file ? context.file : "", context.line > 0 ? context.line : 0);
+  }
+
+  if (type == QtFatalMsg) {
+    callPreviousMessageHandler(type, context, msg); // Qt aborts after the handler returns, show it on the console too
+  }
+}
+
+/*static*/ void SimpleQtLogger::installMessageHandler()
+{
+  if (messageHandlerInstalled) {
+    return;
+  }
+  previousMessageHandler = qInstallMessageHandler(messageHandler);
+  messageHandlerInstalled = true;
+}
+
+/*static*/ void SimpleQtLogger::uninstallMessageHandler()
+{
+  if (!messageHandlerInstalled) {
+    return;
+  }
+  qInstallMessageHandler(previousMessageHandler);
+  previousMessageHandler = 0; // TODO use C++11 nullptr
+  messageHandlerInstalled = false;
+}
+
+/*static*/ bool SimpleQtLogger::isMessageHandlerInstalled()
+{
+  return messageHandlerInstalled;
+}
+
+/*static*/ LogLevel SimpleQtLogger::logLevelFromMsgType(QtMsgType type)
+{
+  switch (type) {
+  case QtDebugMsg:
+    return LogLevel_DEBUG;
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 5, 0))
+  case QtInfoMsg:
+    return LogLevel_INFO;
+#endif
+  case QtWarningMsg:
+    return LogLevel_WARNING;
+  case QtCriticalMsg:
+    return LogLevel_ERROR;
+  case QtFatalMsg:
+    return LogLevel_FATAL;
+  default:
+    return LogLevel_WARNING;
+  }
+}
+#endif
 
 #if ENABLE_SQTL_LOG_LEVEL_FUNCTION > 0
 bool SimpleQtLogger::logFuncBegin(const QString& text, const QString& functionName, const QString& fileName, unsigned int lineNumber)
