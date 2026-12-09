@@ -58,7 +58,7 @@
    - see also main.cpp in examples, especially for how to use multiple log-files
 
   Info:
-   - log-level (enble/disable) on 3 layer: compile-time (hard), run-time (soft, global log-macros), run-time per sink
+   - log-level (enable/disable) on 3 layer: compile-time (hard), run-time (soft, global log-macros), run-time per sink
    - a message is only logged if the log-level is enabled in all 3 layers
 
   Log-format:
@@ -92,32 +92,38 @@
    - make trimming of the log-message selectable for all sinks (console only has ENABLE_CONSOLE_TRIMMED),
      at least for leading whitespace
    - add and remove user-defined sinks (derived from Sink) at run-time
-   - L_FUNC/LS_FUNC: don't create the stack-object, and don't format the LS_FUNC text,
-     if function-logging is disabled at run-time
+   - LS_FUNC: don't format the text if function-logging is disabled at run-time
+   - roll the log-file as soon as the rotation-size is exceeded (count the bytes written),
+     not only on the next activity check
    - ideas, maybe not:
      - prefix messages with the current stack-depth ("...|") if ENABLE_FUNCTION_STACK_TRACE is enabled
      - buffer messages and write them on idle-time (then also flush periodically)
      - check the log-file size for rolling on idle-time instead of the timer
      - do all file-operations in a worker-thread
+   - won't do:
+     - log-file directory from an environment variable: not part of SimpleQtLogger,
+       the application can use QProcessEnvironment
 
   Done list (newest first):
    - debug builds warning-free with -Wall -Wextra -pedantic-errors -Wwrite-strings
+   - a single Sink::formatMessage() expands the log-format TAGs for all sinks
    - TAG <TID32> removed; <TID> is correct on 32-bit platforms too (no sign-extension)
    - Qt Test unit tests (tests/TestSimpleQtLoggerUnit)
-   - syslog sink also on macOS (os_log: FATAL --> Fault, ERROR --> Error in Console.app)
+   - syslog sink also on macOS (os_log, unified log)
    - retry opening the log-file on every activity check if it failed, e.g. during rolling
    - a single activity-check timer per file-log, also if setLogFileName() is called again
    - syslog connection opened only when the syslog sink is used
+   - function-log stack-depth stays balanced if the run-time flags change during a traced function
+   - logging after the logger is deleted is a no-op instead of a use-after-free
    - Qt 6 support
    - hexdump of a QByteArray: SimpleQtLogger::toHexdump()
    - syslog sink to send messages to the system logger (Linux)
    - log forwarding by emitting a Qt signal (signal sink)
-   - log-file directory from an environment variable: not part of SimpleQtLogger,
-     the application can use QProcessEnvironment
+   - log-filters using regular expressions (needs Qt 5.0)
    - multiple log-files (rolling file sinks) with different log-levels, rotation-size, ...
    - log-levels enabled/disabled per sink
-   - LS_* macros to compose messages with the stream operator
    - continuous integration with Travis CI (.travis.yml, legacy, no longer used)
+   - LS_* macros to compose messages with the stream operator
 
   Tested using:
    - Qt 6.12.0 macOS 15.8.3 (Apple clang 17.0.0, x86_64)
