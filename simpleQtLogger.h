@@ -539,6 +539,16 @@ class SinkSyslogLog : public Sink
     explicit SinkSyslogLog(QObject* parent);
     virtual ~SinkSyslogLog();
 
+#ifdef SQTL_SYSLOG_AVAILABLE
+    // log-level mapping (see the table at the top of this file)
+    static int syslogPriority(LogLevel logLevel); // syslog() priority, used on Linux and macOS < 10.12
+#ifdef SQTL_SYSLOG_USE_OSLOG
+    static os_log_type_t osLogType(LogLevel logLevel); // os_log type, used on macOS 10.12+
+#endif
+#endif
+    bool isOpened() const; // openlog() / os_log_create() called
+    QByteArray ident() const; // NAME_LOG_SINK_SYSLOG, as copied when opened
+
   private slots:
     void slotLog(const QString& ts, const QString& tid, const QString& text, LogLevel logLevel, const QString& functionName, const QString& fileName, unsigned int lineNumber);
 

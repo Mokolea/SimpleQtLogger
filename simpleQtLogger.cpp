@@ -353,6 +353,56 @@ SinkSyslogLog::~SinkSyslogLog()
   // os_log: the handle is not released, it lives as long as the process
 }
 
+#ifdef SQTL_SYSLOG_AVAILABLE
+/*static*/ int SinkSyslogLog::syslogPriority(LogLevel logLevel)
+{
+  switch (logLevel) {
+  case LogLevel_FATAL:
+    return LOG_CRIT;
+  case LogLevel_ERROR:
+    return LOG_ERR;
+  case LogLevel_WARNING:
+    return LOG_WARNING;
+  case LogLevel_NOTE:
+    return LOG_NOTICE;
+  case LogLevel_DEBUG:
+    return LOG_DEBUG;
+  default:
+    return LOG_INFO; // INFO, FUNCTION, INTERNAL
+  }
+}
+
+#ifdef SQTL_SYSLOG_USE_OSLOG
+/*static*/ os_log_type_t SinkSyslogLog::osLogType(LogLevel logLevel)
+{
+  // unified log types: Fault and Error are shown as such in Console.app
+  switch (logLevel) {
+  case LogLevel_FATAL:
+    return OS_LOG_TYPE_FAULT;
+  case LogLevel_ERROR:
+    return OS_LOG_TYPE_ERROR;
+  case LogLevel_WARNING:
+  case LogLevel_NOTE:
+    return OS_LOG_TYPE_DEFAULT;
+  case LogLevel_DEBUG:
+    return OS_LOG_TYPE_DEBUG;
+  default:
+    return OS_LOG_TYPE_INFO; // INFO, FUNCTION, INTERNAL
+  }
+}
+#endif
+#endif
+
+bool SinkSyslogLog::isOpened() const
+{
+  return _opened;
+}
+
+QByteArray SinkSyslogLog::ident() const
+{
+  return _ident;
+}
+
 void SinkSyslogLog::slotLog(const QString& ts, const QString& tid, const QString& text, LogLevel logLevel, const QString& functionName, const QString& fileName, unsigned int lineNumber)
 {
   // qDebug("SinkSyslogLog::slotLog");
@@ -381,39 +431,9 @@ void SinkSyslogLog::slotLog(const QString& ts, const QString& tid, const QString
   const QString message(formatMessage(ts, tid, text, logLevel, functionName, fileName, lineNumber));
 
 #ifdef SQTL_SYSLOG_USE_OSLOG
-  // unified log types: Fault and Error are shown as such in Console.app
-  os_log_type_t type = OS_LOG_TYPE_INFO; // INFO, FUNCTION, INTERNAL
-  if (logLevel == LogLevel_DEBUG) {
-    type = OS_LOG_TYPE_DEBUG;
-  }
-  else if (logLevel == LogLevel_NOTE || logLevel == LogLevel_WARNING) {
-    type = OS_LOG_TYPE_DEFAULT;
-  }
-  else if (logLevel == LogLevel_ERROR) {
-    type = OS_LOG_TYPE_ERROR;
-  }
-  else if (logLevel == LogLevel_FATAL) {
-    type = OS_LOG_TYPE_FAULT;
-  }
-  os_log_with_type(_osLog, type, "%{public}s", message.toStdString().c_str()); // public: not redacted as <private>
+  os_log_with_type(_osLog, osLogType(logLevel), "%{public}s", message.toStdString().c_str()); // public: not redacted as <private>
 #else
-  int level = LOG_INFO; // INFO, FUNCTION, INTERNAL
-  if (logLevel == LogLevel_DEBUG) {
-    level = LOG_DEBUG;
-  }
-  else if (logLevel == LogLevel_NOTE) {
-    level = LOG_NOTICE;
-  }
-  else if (logLevel == LogLevel_WARNING) {
-    level = LOG_WARNING;
-  }
-  else if (logLevel == LogLevel_ERROR) {
-    level = LOG_ERR;
-  }
-  else if (logLevel == LogLevel_FATAL) {
-    level = LOG_CRIT;
-  }
-  syslog(level, "%s", message.toStdString().c_str());
+  syslog(syslogPriority(logLevel), "%s", message.toStdString().c_str());
 #endif
 #else
   Q_UNUSED(ts);

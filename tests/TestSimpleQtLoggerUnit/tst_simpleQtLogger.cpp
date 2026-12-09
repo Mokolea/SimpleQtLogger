@@ -139,9 +139,18 @@ class TestSimpleQtLogger : public QObject
     void file_noRollingBelowRotationSize();
     void file_retryOpenAfterFailure();
 
+    // syslog sink (writes real messages to the system log, as "TestSimpleQtLoggerUnit")
+    void syslog_levelMapping();
+    void syslog_notOpenedWhileDisabled();
+    void syslog_openedLazilyWithName();
+    void syslog_gating();
+
   private:
     SinkFileLog* fileSink(int index) const;
     void checkFileActivity(int index = 0) const;
+#ifdef SQTL_SYSLOG_AVAILABLE
+    SinkSyslogLog* syslogSink() const;
+#endif
     static QString readFile(const QString& fileName);
     QString captureConsole(void (*logFunc)(SimpleQtLogger*));
 
@@ -165,6 +174,10 @@ void TestSimpleQtLogger::init()
   ENABLE_CONSOLE_COLOR = true;
   ENABLE_CONSOLE_TRIMMED = true;
   ENABLE_CONSOLE_LOG_FILE_STATE = false;
+#ifdef SQTL_SYSLOG_AVAILABLE
+  NAME_LOG_SINK_SYSLOG = "";
+  FACILITY_LOG_SINK_SYSLOG = LOG_USER;
+#endif
 
   _logger = SimpleQtLogger::createInstance(qApp);
   _logger->setLogFormat_signal("<LL>|<TEXT>", "<LL>|<TEXT>");
@@ -207,6 +220,14 @@ void TestSimpleQtLogger::checkFileActivity(int index) const
   QVERIFY(sink);
   QVERIFY(QMetaObject::invokeMethod(sink, "slotCheckLogFileActivity", Qt::DirectConnection));
 }
+
+#ifdef SQTL_SYSLOG_AVAILABLE
+SinkSyslogLog* TestSimpleQtLogger::syslogSink() const
+{
+  QList<SinkSyslogLog*> sinks = _logger->findChildren<SinkSyslogLog*>();
+  return sinks.isEmpty() ? 0 : sinks.first();
+}
+#endif
 
 /*static*/ QString TestSimpleQtLogger::readFile(const QString& fileName)
 {
@@ -869,6 +890,103 @@ void TestSimpleQtLogger::file_retryOpenAfterFailure()
   QVERIFY2(content.startsWith("Start file-log 'main'\nLog-file 'main' re-opened after open failure"), qPrintable(content));
   QVERIFY(!content.contains("lost while closed"));
   QVERIFY(content.endsWith("after re-open\n"));
+}
+
+// -------------------------------------------------------------------------------------------------
+
+#if !defined(SQTL_SYSLOG_AVAILABLE) || ENABLE_SQTL_LOG_SINK_SYSLOG == 0
+#  define SQTL_SKIP_WITHOUT_SYSLOG QSKIP("syslog sink not available or disabled at compile-time")
+#else
+#  define SQTL_SKIP_WITHOUT_SYSLOG
+#endif
+
+void TestSimpleQtLogger::syslog_levelMapping()
+{
+#ifndef SQTL_SYSLOG_AVAILABLE
+  QSKIP("syslog sink not available on this platform");
+#else
+  QCOMPARE(SinkSyslogLog::syslogPriority(LogLevel_FATAL), LOG_CRIT);
+  QCOMPARE(SinkSyslogLog::syslogPriority(LogLevel_ERROR), LOG_ERR);
+  QCOMPARE(SinkSyslogLog::syslogPriority(LogLevel_WARNING), LOG_WARNING);
+  QCOMPARE(SinkSyslogLog::syslogPriority(LogLevel_NOTE), LOG_NOTICE);
+  QCOMPARE(SinkSyslogLog::syslogPriority(LogLevel_INFO), LOG_INFO);
+  QCOMPARE(SinkSyslogLog::syslogPriority(LogLevel_DEBUG), LOG_DEBUG);
+  QCOMPARE(SinkSyslogLog::syslogPriority(LogLevel_FUNCTION), LOG_INFO);
+  QCOMPARE(SinkSyslogLog::syslogPriority(LogLevel_INTERNAL), LOG_INFO);
+#ifdef SQTL_SYSLOG_USE_OSLOG
+  QCOMPARE(SinkSyslogLog::osLogType(LogLevel_FATAL), OS_LOG_TYPE_FAULT);
+  QCOMPARE(SinkSyslogLog::osLogType(LogLevel_ERROR), OS_LOG_TYPE_ERROR);
+  QCOMPARE(SinkSyslogLog::osLogType(LogLevel_WARNING), OS_LOG_TYPE_DEFAULT);
+  QCOMPARE(SinkSyslogLog::osLogType(LogLevel_NOTE), OS_LOG_TYPE_DEFAULT);
+  QCOMPARE(SinkSyslogLog::osLogType(LogLevel_INFO), OS_LOG_TYPE_INFO);
+  QCOMPARE(SinkSyslogLog::osLogType(LogLevel_DEBUG), OS_LOG_TYPE_DEBUG);
+  QCOMPARE(SinkSyslogLog::osLogType(LogLevel_FUNCTION), OS_LOG_TYPE_INFO);
+  QCOMPARE(SinkSyslogLog::osLogType(LogLevel_INTERNAL), OS_LOG_TYPE_INFO);
+#endif
+#endif
+}
+
+void TestSimpleQtLogger::syslog_notOpenedWhileDisabled()
+{
+  SQTL_SKIP_WITHOUT_SYSLOG;
+#ifdef SQTL_SYSLOG_AVAILABLE
+  SinkSyslogLog* sink = syslogSink();
+  QVERIFY(sink);
+  NAME_LOG_SINK_SYSLOG = "TestSimpleQtLoggerUnit";
+
+  // an application's own syslog setup is not touched while the sink is disabled
+  L_ERROR("not sent");
+  _logger->log("internal not sent", LogLevel_INTERNAL, "", "", 0);
+  QVERIFY(!sink->isOpened());
+  QVERIFY(sink->ident().isEmpty());
+#endif
+}
+
+void TestSimpleQtLogger::syslog_openedLazilyWithName()
+{
+  SQTL_SKIP_WITHOUT_SYSLOG;
+#ifdef SQTL_SYSLOG_AVAILABLE
+  SinkSyslogLog* sink = syslogSink();
+  QVERIFY(sink);
+  NAME_LOG_SINK_SYSLOG = "TestSimpleQtLoggerUnit";
+  ENABLE_LOG_SINK_SYSLOG = true;
+
+  L_DEBUG("not sent: DEBUG is off in the syslog sink by default");
+  QVERIFY(!sink->isOpened());
+
+  L_INFO("unit test: syslog sink opened lazily");
+  QVERIFY(sink->isOpened());
+  QCOMPARE(sink->ident(), QByteArray("TestSimpleQtLoggerUnit"));
+
+  // the name is copied when opened (openlog() keeps the pointer), later changes have no effect
+  NAME_LOG_SINK_SYSLOG = "Changed";
+  L_INFO("unit test: syslog sink keeps its name");
+  QCOMPARE(sink->ident(), QByteArray("TestSimpleQtLoggerUnit"));
+#endif
+}
+
+void TestSimpleQtLogger::syslog_gating()
+{
+  SQTL_SKIP_WITHOUT_SYSLOG;
+#ifdef SQTL_SYSLOG_AVAILABLE
+  SinkSyslogLog* sink = syslogSink();
+  QVERIFY(sink);
+  NAME_LOG_SINK_SYSLOG = "TestSimpleQtLoggerUnit";
+  ENABLE_LOG_SINK_SYSLOG = true;
+
+  EnableLogLevels levels;
+  levels.logLevel_INFO = false;
+  _logger->setLogLevels_syslog(levels);
+  QVERIFY(!_logger->getLogLevels_syslog().logLevel_INFO);
+  QVERIFY(_logger->addLogFilter_syslog(QRegularExpression("^unit test:")));
+
+  L_INFO("unit test: not sent, INFO is off in the syslog sink");
+  QVERIFY(!sink->isOpened());
+  L_WARN("not sent, filtered");
+  QVERIFY(!sink->isOpened());
+  L_WARN("unit test: syslog sink passed level and filter");
+  QVERIFY(sink->isOpened());
+#endif
 }
 
 // -------------------------------------------------------------------------------------------------

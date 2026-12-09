@@ -26,6 +26,9 @@ Simple rolling file logger for C++ applications using the [Qt Framework](https:/
 ## Usage
 Just see the comments in [simpleQtLogger.h](simpleQtLogger.h) and the [examples](examples).
 
+## Tests
+Unit tests (Qt Test) are in [tests](tests), with a list of what they cover.
+
 ## Log-levels in the syslog sink
 The syslog sink writes to the system log: on Linux through `syslog()` (journald), on macOS 10.12+ through `os_log` (unified log, shown in Console.app and by `log`). The log-levels map as follows:
 
