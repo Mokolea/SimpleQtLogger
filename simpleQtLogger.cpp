@@ -11,16 +11,49 @@
 #include "simpleQtLogger.h"
 
 #include <QCoreApplication>
-#include <QTimer>
 #include <QDateTime>
 #include <QFileInfo>
 #include <QtDebug>
 #if (QT_VERSION >= QT_VERSION_CHECK(5, 4, 0))
 #include <QElapsedTimer>
 #endif
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
+#include <QThreadStorage>
+#include <cstdio>
+#endif
 
 namespace simpleqtlogger
 {
+
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
+// Qt messages sent by SimpleQtLogger itself (qDebug sink, log-file state and errors) bypass the installed
+// message handler, so they don't loop back into the sinks (counter per thread, nesting allowed)
+struct MessageHandlerBypassCount {
+  int count;
+  MessageHandlerBypassCount() : count(0) {} // non-trivial type for QThreadStorage (no C++11 thread_local)
+};
+static QThreadStorage<MessageHandlerBypassCount> messageHandlerBypassCount;
+
+class MessageHandlerBypass
+{
+  public:
+    MessageHandlerBypass()
+    {
+      ++messageHandlerBypassCount.localData().count;
+    }
+    ~MessageHandlerBypass()
+    {
+      --messageHandlerBypassCount.localData().count;
+    }
+    static bool active()
+    {
+      return messageHandlerBypassCount.hasLocalData() && messageHandlerBypassCount.localData().count > 0;
+    }
+};
+#define SQTL_MESSAGE_HANDLER_BYPASS   MessageHandlerBypass _sqtl_bypass_
+#else
+#define SQTL_MESSAGE_HANDLER_BYPASS   /* nop */
+#endif
 
 /* Log-sinks */
 bool ENABLE_LOG_SINK_FILE = true;
@@ -29,7 +62,7 @@ bool ENABLE_LOG_SINK_QDEBUG = false;
 bool ENABLE_LOG_SINK_SIGNAL = false;
 bool ENABLE_LOG_SINK_SYSLOG = false;
 
-#ifdef Q_OS_LINUX
+#ifdef SQTL_SYSLOG_AVAILABLE
 QString NAME_LOG_SINK_SYSLOG = "";
 int FACILITY_LOG_SINK_SYSLOG = LOG_USER;
 #endif
@@ -132,16 +165,31 @@ bool Sink::addLogFilter(const QRegularExpression& re)
 }
 #endif
 
-QString Sink::getLogFormat() const
+QString Sink::formatMessage(const QString& ts, const QString& tid, const QString& text, LogLevel logLevel, const QString& functionName, const QString& fileName, unsigned int lineNumber, bool trimmed, const QString& logFormatSuffix) const
 {
-  // qDebug("Sink::getLogFormat");
-  return _logFormat;
-}
+  // qDebug("Sink::formatMessage");
 
-QString Sink::getLogFormatInt() const
-{
-  // qDebug("Sink::getLogFormatInt");
-  return _logFormatInt;
+  QString textOut;
+  if (text.isEmpty()) {
+    textOut = (logLevel == LogLevel_FUNCTION) ? "-" : "?";
+  }
+  else if (trimmed || logLevel == LogLevel_INTERNAL) {
+    textOut = text.trimmed();
+  }
+  else {
+    textOut = text;
+  }
+
+  QString message(_logFormatInt);
+  if (logLevel != LogLevel_INTERNAL) {
+    message = _logFormat;
+    message.append(logFormatSuffix); // no operator+, it may be a QStringBuilder (QT_USE_QSTRINGBUILDER)
+  }
+  message.replace("<TS>", ts).replace("<TID>", tid).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel]));
+  if (logLevel != LogLevel_INTERNAL) { // internal format: following TAGs are not processed: <FUNC>, <FILE>, <LINE>
+    message.replace("<FUNC>", functionName).replace("<FILE>", fileName).replace("<LINE>", QString("%1").arg(lineNumber));
+  }
+  return message.replace("<TEXT>", textOut); // last, so TAGs in the log-message are not expanded
 }
 
 bool Sink::checkLogLevelsEnabled(LogLevel logLevel) const
@@ -199,11 +247,6 @@ void SinkConsoleLog::slotLog(const QString& ts, const QString& tid, const QStrin
     return;
   }
 
-  QString textIsEmpty("?");
-  if (logLevel == LogLevel_FUNCTION) {
-    textIsEmpty = "-";
-  }
-
   QTextStream out(stdout);
   // out.setCodec("UTF-8");
   if (ENABLE_CONSOLE_COLOR) {
@@ -245,14 +288,11 @@ void SinkConsoleLog::slotLog(const QString& ts, const QString& tid, const QStrin
     }
   }
 
-  if (logLevel == LogLevel_INTERNAL) {
-    out << getLogFormatInt().replace("<TS>", ts).replace("<TID>", tid).replace("<TID32>", tid.right(4 * 2)).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel])).replace("<TEXT>", text.isEmpty() ? textIsEmpty : text.trimmed());
-  }
-  else if (logLevel == LogLevel_FUNCTION) {
-    out << getLogFormat().append(DEFAULT_LOG_FORMAT_CONSOLE_FUNCTION_SUFFIX).replace("<TS>", ts).replace("<TID>", tid).replace("<TID32>", tid.right(4 * 2)).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel])).replace("<FUNC>", functionName).replace("<FILE>", fileName).replace("<LINE>", QString("%1").arg(lineNumber)).replace("<TEXT>", text.isEmpty() ? textIsEmpty : text.trimmed());
+  if (logLevel == LogLevel_FUNCTION) {
+    out << formatMessage(ts, tid, text, logLevel, functionName, fileName, lineNumber, true, DEFAULT_LOG_FORMAT_CONSOLE_FUNCTION_SUFFIX);
   }
   else {
-    out << getLogFormat().replace("<TS>", ts).replace("<TID>", tid).replace("<TID32>", tid.right(4 * 2)).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel])).replace("<FUNC>", functionName).replace("<FILE>", fileName).replace("<LINE>", QString("%1").arg(lineNumber)).replace("<TEXT>", text.isEmpty() ? textIsEmpty : ENABLE_CONSOLE_TRIMMED ? text.trimmed() : text);
+    out << formatMessage(ts, tid, text, logLevel, functionName, fileName, lineNumber, ENABLE_CONSOLE_TRIMMED);
   }
 
   if (ENABLE_CONSOLE_COLOR) {
@@ -290,17 +330,8 @@ void SinkQDebugLog::slotLog(const QString& ts, const QString& tid, const QString
     return;
   }
 
-  QString textIsEmpty("?");
-  if (logLevel == LogLevel_FUNCTION) {
-    textIsEmpty = "-";
-  }
-
-  if (logLevel == LogLevel_INTERNAL) {
-    qDebug("%s", getLogFormatInt().replace("<TS>", ts).replace("<TID>", tid).replace("<TID32>", tid.right(4 * 2)).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel])).replace("<TEXT>", text.isEmpty() ? textIsEmpty : text.trimmed()).toStdString().c_str());
-  }
-  else {
-    qDebug("%s", getLogFormat().replace("<TS>", ts).replace("<TID>", tid).replace("<TID32>", tid.right(4 * 2)).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel])).replace("<FUNC>", functionName).replace("<FILE>", fileName).replace("<LINE>", QString("%1").arg(lineNumber)).replace("<TEXT>", text.isEmpty() ? textIsEmpty : text.trimmed()).toStdString().c_str());
-  }
+  SQTL_MESSAGE_HANDLER_BYPASS; // no loop through an installed message handler
+  qDebug("%s", formatMessage(ts, tid, text, logLevel, functionName, fileName, lineNumber).toStdString().c_str());
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -330,43 +361,88 @@ void SinkSignalLog::slotLog(const QString& ts, const QString& tid, const QString
     return;
   }
 
-  QString textIsEmpty("?");
-  if (logLevel == LogLevel_FUNCTION) {
-    textIsEmpty = "-";
-  }
-
-  if (logLevel == LogLevel_INTERNAL) {
-    emit signalLogMessage(logLevel, getLogFormatInt().replace("<TS>", ts).replace("<TID>", tid).replace("<TID32>", tid.right(4 * 2)).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel])).replace("<TEXT>", text.isEmpty() ? textIsEmpty : text.trimmed()));
-  }
-  else {
-    emit signalLogMessage(logLevel, getLogFormat().replace("<TS>", ts).replace("<TID>", tid).replace("<TID32>", tid.right(4 * 2)).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel])).replace("<FUNC>", functionName).replace("<FILE>", fileName).replace("<LINE>", QString("%1").arg(lineNumber)).replace("<TEXT>", text.isEmpty() ? textIsEmpty : text.trimmed()));
-  }
+  emit signalLogMessage(logLevel, formatMessage(ts, tid, text, logLevel, functionName, fileName, lineNumber));
 }
 
 // -------------------------------------------------------------------------------------------------
 
 SinkSyslogLog::SinkSyslogLog(QObject* parent)
   : Sink(parent)
+  , _opened(false)
+#ifdef SQTL_SYSLOG_USE_OSLOG
+  , _osLog(0) // TODO use C++11 nullptr
+#endif
 {
   // qDebug("SinkSyslogLog::SinkSyslogLog");
-#ifdef Q_OS_LINUX
-  openlog(NAME_LOG_SINK_SYSLOG.isEmpty() ? NULL : NAME_LOG_SINK_SYSLOG.toStdString().c_str(), LOG_PID, FACILITY_LOG_SINK_SYSLOG);
-#endif
+  // openlog() / os_log_create() is called lazily in slotLog, so an application's own syslog setup is not touched while this sink is unused
 }
 
 SinkSyslogLog::~SinkSyslogLog()
 {
   // qDebug("SinkSyslogLog::~SinkSyslogLog");
-#ifdef Q_OS_LINUX
-  closelog(); // optional
+#if defined(SQTL_SYSLOG_AVAILABLE) && !defined(SQTL_SYSLOG_USE_OSLOG)
+  if (_opened) {
+    closelog(); // optional
+  }
 #endif
+  // os_log: the handle is not released, it lives as long as the process
+}
+
+#ifdef SQTL_SYSLOG_AVAILABLE
+/*static*/ int SinkSyslogLog::syslogPriority(LogLevel logLevel)
+{
+  switch (logLevel) {
+  case LogLevel_FATAL:
+    return LOG_CRIT;
+  case LogLevel_ERROR:
+    return LOG_ERR;
+  case LogLevel_WARNING:
+    return LOG_WARNING;
+  case LogLevel_NOTE:
+    return LOG_NOTICE;
+  case LogLevel_DEBUG:
+    return LOG_DEBUG;
+  default:
+    return LOG_INFO; // INFO, FUNCTION, INTERNAL
+  }
+}
+
+#ifdef SQTL_SYSLOG_USE_OSLOG
+/*static*/ os_log_type_t SinkSyslogLog::osLogType(LogLevel logLevel)
+{
+  // unified log types: Fault and Error are shown as such in Console.app
+  switch (logLevel) {
+  case LogLevel_FATAL:
+    return OS_LOG_TYPE_FAULT;
+  case LogLevel_ERROR:
+    return OS_LOG_TYPE_ERROR;
+  case LogLevel_WARNING:
+  case LogLevel_NOTE:
+    return OS_LOG_TYPE_DEFAULT;
+  case LogLevel_DEBUG:
+    return OS_LOG_TYPE_DEBUG;
+  default:
+    return OS_LOG_TYPE_INFO; // INFO, FUNCTION, INTERNAL
+  }
+}
+#endif
+#endif
+
+bool SinkSyslogLog::isOpened() const
+{
+  return _opened;
+}
+
+QByteArray SinkSyslogLog::ident() const
+{
+  return _ident;
 }
 
 void SinkSyslogLog::slotLog(const QString& ts, const QString& tid, const QString& text, LogLevel logLevel, const QString& functionName, const QString& fileName, unsigned int lineNumber)
 {
   // qDebug("SinkSyslogLog::slotLog");
 
-#ifdef Q_OS_LINUX
+#ifdef SQTL_SYSLOG_AVAILABLE
   if (!ENABLE_LOG_SINK_SYSLOG) {
     return;
   }
@@ -377,33 +453,23 @@ void SinkSyslogLog::slotLog(const QString& ts, const QString& tid, const QString
     return;
   }
 
-  QString textIsEmpty("?");
-  if (logLevel == LogLevel_FUNCTION) {
-    textIsEmpty = "-";
+  if (!_opened) {
+    _ident = NAME_LOG_SINK_SYSLOG.toUtf8(); // openlog() keeps the pointer
+#ifdef SQTL_SYSLOG_USE_OSLOG
+    _osLog = _ident.isEmpty() ? OS_LOG_DEFAULT : os_log_create(_ident.constData(), "SimpleQtLogger"); // name is the subsystem
+#else
+    openlog(_ident.isEmpty() ? NULL : _ident.constData(), LOG_PID, FACILITY_LOG_SINK_SYSLOG);
+#endif
+    _opened = true;
   }
 
-  if (logLevel == LogLevel_INTERNAL) {
-    syslog(LOG_INFO, "%s", getLogFormatInt().replace("<TS>", ts).replace("<TID>", tid).replace("<TID32>", tid.right(4 * 2)).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel])).replace("<TEXT>", text.isEmpty() ? textIsEmpty : text.trimmed()).toStdString().c_str());
-  }
-  else {
-    int level = LOG_INFO;
-    if (logLevel == LogLevel_DEBUG) {
-      level = LOG_DEBUG;
-    }
-    else if (logLevel == LogLevel_NOTE) {
-      level = LOG_NOTICE;
-    }
-    else if (logLevel == LogLevel_WARNING) {
-      level = LOG_WARNING;
-    }
-    else if (logLevel == LogLevel_ERROR) {
-      level = LOG_ERR;
-    }
-    else if (logLevel == LogLevel_FATAL) {
-      level = LOG_CRIT;
-    }
-    syslog(level, "%s", getLogFormat().replace("<TS>", ts).replace("<TID>", tid).replace("<TID32>", tid.right(4 * 2)).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel])).replace("<FUNC>", functionName).replace("<FILE>", fileName).replace("<LINE>", QString("%1").arg(lineNumber)).replace("<TEXT>", text.isEmpty() ? textIsEmpty : text.trimmed()).toStdString().c_str());
-  }
+  const QString message(formatMessage(ts, tid, text, logLevel, functionName, fileName, lineNumber));
+
+#ifdef SQTL_SYSLOG_USE_OSLOG
+  os_log_with_type(_osLog, osLogType(logLevel), "%{public}s", message.toStdString().c_str()); // public: not redacted as <private>
+#else
+  syslog(syslogPriority(logLevel), "%s", message.toStdString().c_str());
+#endif
 #else
   Q_UNUSED(ts);
   Q_UNUSED(tid);
@@ -425,8 +491,19 @@ SinkFileLog::SinkFileLog(QObject* parent, const QString& role)
   , _logFile(0) // TODO use C++11 nullptr
   , _logFileActivity(false)
   , _startMessage(false)
+  , _activityCheckTimer(new QTimer(this))
+  , _openFailed(false)
 {
   // qDebug("SinkFileLog::SinkFileLog");
+
+  // one single-shot timer per sink, re-armed after each check; start() restarts it, so there is never more than one pending check
+  _activityCheckTimer->setSingleShot(true);
+  _activityCheckTimer->setInterval(CHECK_LOG_FILE_ACTIVITY_INTERVAL);
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
+  QObject::connect(_activityCheckTimer, &QTimer::timeout, this, &SinkFileLog::slotCheckLogFileActivity);
+#else
+  QObject::connect(_activityCheckTimer, SIGNAL(timeout()), this, SLOT(slotCheckLogFileActivity()));
+#endif
 }
 
 SinkFileLog::~SinkFileLog()
@@ -446,6 +523,7 @@ SinkFileLog::~SinkFileLog()
 bool SinkFileLog::setLogFileName(const QString& logFileName, unsigned int logFileRotationSize, unsigned int logFileMaxNumber)
 {
   // qDebug("SinkFileLog::setLogFileName");
+  SQTL_MESSAGE_HANDLER_BYPASS; // log-file state and errors go to the previous message handler
 
   // check valid log-file name ending
   if (logFileName.right(4) != ".log") {
@@ -468,6 +546,7 @@ bool SinkFileLog::setLogFileName(const QString& logFileName, unsigned int logFil
     _logFileMaxNumber = 99;
   }
 
+  _openFailed = false; // a new log-file name gets its own open-failure warning
   return checkLogFileOpen();
 }
 
@@ -485,11 +564,6 @@ void SinkFileLog::slotLog(const QString& ts, const QString& tid, const QString& 
     return;
   }
 
-  QString textIsEmpty("?");
-  if (logLevel == LogLevel_FUNCTION) {
-    textIsEmpty = "-";
-  }
-
   // stream (append) to log file
   if (_logFile && _logFile->isOpen()) {
     QTextStream out(_logFile);
@@ -498,12 +572,7 @@ void SinkFileLog::slotLog(const QString& ts, const QString& tid, const QString& 
 #else
     out.setCodec("UTF-8");
 #endif
-    if (logLevel == LogLevel_INTERNAL) {
-      out << getLogFormatInt().replace("<TS>", ts).replace("<TID>", tid).replace("<TID32>", tid.right(4 * 2)).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel])).replace("<TEXT>", text.isEmpty() ? textIsEmpty : text.trimmed()) << '\n';
-    }
-    else {
-      out << getLogFormat().replace("<TS>", ts).replace("<TID>", tid).replace("<TID32>", tid.right(4 * 2)).replace("<LL>", QString(LOG_LEVEL_CHAR[logLevel])).replace("<FUNC>", functionName).replace("<FILE>", fileName).replace("<LINE>", QString("%1").arg(lineNumber)).replace("<TEXT>", text.isEmpty() ? textIsEmpty : text.trimmed()) << '\n';
-    }
+    out << formatMessage(ts, tid, text, logLevel, functionName, fileName, lineNumber) << '\n';
     _logFileActivity = true;
   }
 }
@@ -511,6 +580,7 @@ void SinkFileLog::slotLog(const QString& ts, const QString& tid, const QString& 
 bool SinkFileLog::checkLogFileOpen()
 {
   // qDebug("SinkFileLog::checkLogFileOpen");
+  SQTL_MESSAGE_HANDLER_BYPASS; // log-file state and errors go to the previous message handler
 
   // check close and open log file
   if (_logFile) {
@@ -525,10 +595,14 @@ bool SinkFileLog::checkLogFileOpen()
   if (!_logFile->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
     delete _logFile;
     _logFile = 0; // TODO use C++11 nullptr
-    qWarning() << "Open log-file failed!" << _logFileName << "role" << _role;
+    if (!_openFailed) {
+      _openFailed = true;
+      qWarning() << "Open log-file failed! Retrying every" << CHECK_LOG_FILE_ACTIVITY_INTERVAL << "ms" << _logFileName << "role" << _role;
+    }
   }
 
   if (!_logFile) {
+    _activityCheckTimer->start(); // retry
     return false;
   }
 
@@ -536,23 +610,31 @@ bool SinkFileLog::checkLogFileOpen()
     qDebug() << "Current log-file:" << _logFileName << "role" << _role;
   }
 
-#if (QT_VERSION >= QT_VERSION_CHECK(5, 4, 0))
-  QTimer::singleShot(CHECK_LOG_FILE_ACTIVITY_INTERVAL, this, &SinkFileLog::slotCheckLogFileActivity);
-#else
-  QTimer::singleShot(CHECK_LOG_FILE_ACTIVITY_INTERVAL, this, SLOT(slotCheckLogFileActivity()));
-#endif
+  _activityCheckTimer->start();
 
   if (!_startMessage) {
     _startMessage = true;
     slotLog(SimpleQtLogger::timeStamp(), SimpleQtLogger::threadId(), QString("Start file-log '%1'").arg(_role), LogLevel_INTERNAL, "", "", 0);
   }
 
+  if (_openFailed) {
+    _openFailed = false;
+    slotLog(SimpleQtLogger::timeStamp(), SimpleQtLogger::threadId(), QString("Log-file '%1' re-opened after open failure (messages in between are lost)").arg(_role), LogLevel_INTERNAL, "", "", 0);
+  }
+
   return true;
+}
+
+// Insert the rolling number in front of the ".log" ending only (not elsewhere in the path)
+static QString rolledLogFileName(const QString& logFileName, unsigned int number)
+{
+  return logFileName.left(logFileName.size() - 4) + QString("_%1.log").arg(number, 2, 10, QLatin1Char('0'));
 }
 
 void SinkFileLog::checkLogFileRolling()
 {
   // qDebug("SinkFileLog::checkLogFileRolling");
+  SQTL_MESSAGE_HANDLER_BYPASS; // log-file state and errors go to the previous message handler
 
   if (!_logFile) {
     return;
@@ -563,11 +645,7 @@ void SinkFileLog::checkLogFileRolling()
   qint64 logFileSize = logFileInfo.size();
 
   if (logFileSize < _logFileRotationSize) {
-#if (QT_VERSION >= QT_VERSION_CHECK(5, 4, 0))
-    QTimer::singleShot(CHECK_LOG_FILE_ACTIVITY_INTERVAL, this, &SinkFileLog::slotCheckLogFileActivity);
-#else
-    QTimer::singleShot(CHECK_LOG_FILE_ACTIVITY_INTERVAL, this, SLOT(slotCheckLogFileActivity()));
-#endif
+    _activityCheckTimer->start();
     return;
   }
   slotLog(SimpleQtLogger::timeStamp(), SimpleQtLogger::threadId(), QString("Current log-file '%1' size=%2 (rotation-size=%3) --> rolling").arg(_role).arg(logFileSize).arg(_logFileRotationSize), LogLevel_INTERNAL, "", "", 0);
@@ -582,8 +660,7 @@ void SinkFileLog::checkLogFileRolling()
   // handle file rolling
 
   // delete last file
-  QString logFileName = _logFileName;
-  logFileName.replace(".log", QString("_%1.log").arg(_logFileMaxNumber, 2, 10, QLatin1Char('0')));
+  QString logFileName = rolledLogFileName(_logFileName, _logFileMaxNumber);
   if (QFile::exists(logFileName)) {
     if (QFile::remove(logFileName)) {
       if (ENABLE_CONSOLE_LOG_FILE_STATE) {
@@ -597,10 +674,8 @@ void SinkFileLog::checkLogFileRolling()
 
   // rolling files
   for (int i = _logFileMaxNumber - 1; i > 0; --i) {
-    QString logFileNameFrom = _logFileName;
-    logFileNameFrom.replace(".log", QString("_%1.log").arg(i, 2, 10, QLatin1Char('0')));
-    QString logFileNameTo = _logFileName;
-    logFileNameTo.replace(".log", QString("_%1.log").arg(i + 1, 2, 10, QLatin1Char('0')));
+    QString logFileNameFrom = rolledLogFileName(_logFileName, i);
+    QString logFileNameTo = rolledLogFileName(_logFileName, i + 1);
     if (QFile::exists(logFileNameFrom)) {
       if (QFile::rename(logFileNameFrom, logFileNameTo)) {
         if (ENABLE_CONSOLE_LOG_FILE_STATE) {
@@ -616,8 +691,7 @@ void SinkFileLog::checkLogFileRolling()
   _logFile->close();
 
   // move first file
-  QString logFileNameTo = _logFileName;
-  logFileNameTo.replace(".log", QString("_%1.log").arg(1, 2, 10, QLatin1Char('0')));
+  QString logFileNameTo = rolledLogFileName(_logFileName, 1);
   if (QFile::exists(_logFileName)) {
     if (QFile::rename(_logFileName, logFileNameTo)) {
       if (ENABLE_CONSOLE_LOG_FILE_STATE) {
@@ -639,6 +713,9 @@ void SinkFileLog::slotCheckLogFileActivity()
   // qDebug("SinkFileLog::slotCheckLogFileActivity");
 
   if (!_logFile) {
+    if (!_logFileName.isEmpty()) {
+      checkLogFileOpen(); // retry; re-arms the timer in both outcomes
+    }
     return;
   }
 
@@ -648,14 +725,17 @@ void SinkFileLog::slotCheckLogFileActivity()
     return;
   }
 
-#if (QT_VERSION >= QT_VERSION_CHECK(5, 4, 0))
-  QTimer::singleShot(CHECK_LOG_FILE_ACTIVITY_INTERVAL, this, &SinkFileLog::slotCheckLogFileActivity);
-#else
-  QTimer::singleShot(CHECK_LOG_FILE_ACTIVITY_INTERVAL, this, SLOT(slotCheckLogFileActivity()));
-#endif
+  _activityCheckTimer->start();
 }
 
 // -------------------------------------------------------------------------------------------------
+
+// Thread-id of the calling thread as an unsigned integer as wide as a pointer.
+// Qt::HANDLE is a pointer: convert it via quintptr, a direct cast to a wider integer may sign-extend it (e.g. GCC on 32-bit).
+static quintptr currentThreadIdValue()
+{
+  return reinterpret_cast<quintptr>(QThread::currentThreadId());
+}
 
 SimpleQtLogger* SimpleQtLogger::instance = 0; // TODO use C++11 nullptr
 
@@ -679,16 +759,17 @@ SimpleQtLogger::SimpleQtLogger(QObject* parent)
   // qDebug("SimpleQtLogger::SimpleQtLogger");
 
   qRegisterMetaType<LogLevel>("LogLevel"); // to use type in Qt::QueuedConnection
+  qRegisterMetaType<LogLevel>("simpleqtlogger::LogLevel"); // name used by signalLogMessage (sink signal-log)
 
   _sinkConsoleLog = new SinkConsoleLog(this);
   _sinkQDebugLog = new SinkQDebugLog(this);
   _sinkSignalLog = new SinkSignalLog(this);
-#ifdef Q_OS_LINUX
+#ifdef SQTL_SYSLOG_AVAILABLE
   _sinkSyslogLog = new SinkSyslogLog(this);
 #endif
 
   _sinkConsoleLog->setLogFormat(DEFAULT_LOG_FORMAT_CONSOLE, DEFAULT_LOG_FORMAT_INTERNAL);
-#ifdef Q_OS_LINUX
+#ifdef SQTL_SYSLOG_AVAILABLE
   _sinkSyslogLog->setLogFormat(DEFAULT_LOG_FORMAT_SYSLOG, DEFAULT_LOG_FORMAT_SYSLOG);
 #endif
 
@@ -708,7 +789,7 @@ SimpleQtLogger::SimpleQtLogger(QObject* parent)
                    _sinkSignalLog, SLOT(slotLog(const QString&, const QString&, const QString&, LogLevel, const QString&, const QString&, unsigned int)));
 #endif
 #if ENABLE_SQTL_LOG_SINK_SYSLOG > 0
-#ifdef Q_OS_LINUX
+#ifdef SQTL_SYSLOG_AVAILABLE
   QObject::connect(this, SIGNAL(signalLog(const QString&, const QString&, const QString&, LogLevel, const QString&, const QString&, unsigned int)),
                    _sinkSyslogLog, SLOT(slotLog(const QString&, const QString&, const QString&, LogLevel, const QString&, const QString&, unsigned int)));
 #endif
@@ -720,6 +801,9 @@ SimpleQtLogger::SimpleQtLogger(QObject* parent)
 SimpleQtLogger::~SimpleQtLogger()
 {
   // qDebug("SimpleQtLogger::~SimpleQtLogger");
+  if (instance == this) {
+    instance = 0; // TODO use C++11 nullptr
+  }
 }
 
 void SimpleQtLogger::addSinkFileLog(const QString& role)
@@ -773,7 +857,7 @@ void SimpleQtLogger::setLogFormat_signal(const QString& logFormat, const QString
 void SimpleQtLogger::setLogFormat_syslog(const QString& logFormat, const QString& logFormatInt)
 {
   // qDebug("SimpleQtLogger::setLogFormat_syslog");
-#ifdef Q_OS_LINUX
+#ifdef SQTL_SYSLOG_AVAILABLE
   _sinkSyslogLog->setLogFormat(logFormat, logFormatInt);
 #else
   Q_UNUSED(logFormat);
@@ -816,7 +900,7 @@ void SimpleQtLogger::setLogLevels_signal(const EnableLogLevels& enableLogLevels)
 void SimpleQtLogger::setLogLevels_syslog(const EnableLogLevels& enableLogLevels)
 {
   // qDebug("SimpleQtLogger::setLogLevels_syslog");
-#ifdef Q_OS_LINUX
+#ifdef SQTL_SYSLOG_AVAILABLE
   _sinkSyslogLog->setLogLevels(enableLogLevels);
 #else
   Q_UNUSED(enableLogLevels);
@@ -861,7 +945,7 @@ EnableLogLevels SimpleQtLogger::getLogLevels_signal() const
 EnableLogLevels SimpleQtLogger::getLogLevels_syslog() const
 {
   // qDebug("SimpleQtLogger::getLogLevels_syslog");
-#ifdef Q_OS_LINUX
+#ifdef SQTL_SYSLOG_AVAILABLE
   return _sinkSyslogLog->getLogLevels();
 #else
   return ENABLE_LOG_LEVELS;
@@ -917,7 +1001,7 @@ bool SimpleQtLogger::addLogFilter_signal(const QRegularExpression& re)
 bool SimpleQtLogger::addLogFilter_syslog(const QRegularExpression& re)
 {
   // qDebug("SimpleQtLogger::addLogFilter_syslog");
-#ifdef Q_OS_LINUX
+#ifdef SQTL_SYSLOG_AVAILABLE
   if (!re.isValid()) {
     return false;
   }
@@ -964,8 +1048,8 @@ bool SimpleQtLogger::connectSinkSignalLog(const QObject* receiver, const char* m
 {
   // qDebug("SimpleQtLogger::threadId");
 
-  // thread-id in hexadecimal
-  return QString("%1").arg((unsigned long long int)QThread::currentThreadId(), 16, 16, QLatin1Char('0')); // field-with for 64bit
+  // thread-id in hexadecimal, as wide as a pointer: 16 digits on 64-bit, 8 digits on 32-bit
+  return QString("%1").arg(static_cast<qulonglong>(currentThreadIdValue()), static_cast<int>(sizeof(quintptr) * 2), 16, QLatin1Char('0'));
 }
 
 /*static*/ QString SimpleQtLogger::toHexdump(const QByteArray& ba)
@@ -1017,8 +1101,106 @@ void SimpleQtLogger::log(const QString& text, LogLevel logLevel, const QString& 
   emit signalLog(timeStamp(), threadId(), text, logLevel, functionName, fileName, lineNumber);
 }
 
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
+static bool messageHandlerInstalled = false;
+static QtMessageHandler previousMessageHandler = 0; // TODO use C++11 nullptr
+
+static void callPreviousMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& msg)
+{
+  if (previousMessageHandler) {
+    previousMessageHandler(type, context, msg);
+  }
+  else {
+    fprintf(stderr, "%s\n", msg.toLocal8Bit().constData()); // older Qt 5 returns no default handler
+    fflush(stderr);
+  }
+}
+
+// compile-time log-level (hard), as checked by the log-macros
+static bool logLevelEnabledHard(LogLevel logLevel)
+{
+  switch (logLevel) {
+  case LogLevel_FATAL:
+    return ENABLE_SQTL_LOG_LEVEL_FATAL > 0;
+  case LogLevel_ERROR:
+    return ENABLE_SQTL_LOG_LEVEL_ERROR > 0;
+  case LogLevel_WARNING:
+    return ENABLE_SQTL_LOG_LEVEL_WARNING > 0;
+  case LogLevel_INFO:
+    return ENABLE_SQTL_LOG_LEVEL_INFO > 0;
+  case LogLevel_DEBUG:
+    return ENABLE_SQTL_LOG_LEVEL_DEBUG > 0;
+  default:
+    return true; // not mapped from Qt messages
+  }
+}
+
+static void messageHandler(QtMsgType type, const QMessageLogContext& context, const QString& msg)
+{
+  SimpleQtLogger* logger = SimpleQtLogger::getInstance();
+  if (!logger || MessageHandlerBypass::active()) {
+    callPreviousMessageHandler(type, context, msg);
+    return;
+  }
+
+  LogLevel logLevel = SimpleQtLogger::logLevelFromMsgType(type);
+  if (logLevelEnabledHard(logLevel) && ENABLE_LOG_LEVELS.enabled(logLevel)) {
+    // context is only filled in debug builds (or with QT_MESSAGELOGCONTEXT); QML gives the .qml file
+    logger->log(msg, logLevel, QString::fromUtf8(context.function ? context.function : ""), context.file ? context.file : "", context.line > 0 ? context.line : 0);
+  }
+
+  if (type == QtFatalMsg) {
+    callPreviousMessageHandler(type, context, msg); // Qt aborts after the handler returns, show it on the console too
+  }
+}
+
+/*static*/ void SimpleQtLogger::installMessageHandler()
+{
+  if (messageHandlerInstalled) {
+    return;
+  }
+  previousMessageHandler = qInstallMessageHandler(messageHandler);
+  messageHandlerInstalled = true;
+}
+
+/*static*/ void SimpleQtLogger::uninstallMessageHandler()
+{
+  if (!messageHandlerInstalled) {
+    return;
+  }
+  qInstallMessageHandler(previousMessageHandler);
+  previousMessageHandler = 0; // TODO use C++11 nullptr
+  messageHandlerInstalled = false;
+}
+
+/*static*/ bool SimpleQtLogger::isMessageHandlerInstalled()
+{
+  return messageHandlerInstalled;
+}
+
+/*static*/ LogLevel SimpleQtLogger::logLevelFromMsgType(QtMsgType type)
+{
+  switch (type) {
+  case QtDebugMsg:
+    return LogLevel_DEBUG;
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 5, 0))
+  case QtInfoMsg:
+    return LogLevel_INFO;
+#endif
+  case QtWarningMsg:
+    return LogLevel_WARNING;
+  case QtCriticalMsg:
+    return LogLevel_ERROR;
+  case QtFatalMsg:
+    return LogLevel_FATAL;
+  default:
+    return LogLevel_WARNING;
+  }
+}
+#endif
+
 #if ENABLE_SQTL_LOG_LEVEL_FUNCTION > 0
-void SimpleQtLogger::logFuncBegin(const QString& text, const QString& functionName, const QString& fileName, unsigned int lineNumber)
+bool SimpleQtLogger::logFuncBegin(const QString& text, const QString& functionName, const QString& fileName, unsigned int lineNumber)
 {
   // qDebug("SimpleQtLogger::logFuncBegin");
 
@@ -1026,14 +1208,14 @@ void SimpleQtLogger::logFuncBegin(const QString& text, const QString& functionNa
 
   if (!ENABLE_FUNCTION_STACK_TRACE) {
     log(QString("%1").arg(text), LogLevel_FUNCTION, functionName, fileName.toStdString().c_str(), lineNumber);
-    return;
+    return false;
   }
 
   unsigned int stackDepthThread;
   {
     QMutexLocker locker(&_mutex);
     // adjust stack-trace depth (++ before log)
-    unsigned int& value = _stackDepth[(unsigned long long int)QThread::currentThreadId()];
+    unsigned int& value = _stackDepth[currentThreadIdValue()];
     stackDepthThread = ++value;
   }
 
@@ -1047,6 +1229,7 @@ void SimpleQtLogger::logFuncBegin(const QString& text, const QString& functionNa
   else {
     log(QString("%1\\ %2").arg(stackDepth).arg(text), LogLevel_FUNCTION, functionName, fileName.toStdString().c_str(), lineNumber);
   }
+  return true;
 }
 
 void SimpleQtLogger::logFuncEnd(const QString& text, const QString& functionName, const QString& fileName, unsigned int lineNumber)
@@ -1055,16 +1238,25 @@ void SimpleQtLogger::logFuncEnd(const QString& text, const QString& functionName
 
   // thread-safe
 
-  if (!ENABLE_FUNCTION_STACK_TRACE) {
-    return;
-  }
-
+  // called only if logFuncBegin incremented the stack-depth, so always decrement (keep begin/end balanced)
   unsigned int stackDepthThread;
   {
     QMutexLocker locker(&_mutex);
-    // adjust stack-trace depth (-- after log)
-    unsigned int& value = _stackDepth[(unsigned long long int)QThread::currentThreadId()];
-    stackDepthThread = value--;
+    // adjust stack-trace depth (-- after log), never below 0 (e.g. logger instance re-created in between)
+    const quintptr tid = currentThreadIdValue();
+    unsigned int& value = _stackDepth[tid];
+    stackDepthThread = value;
+    if (value > 0) {
+      --value;
+    }
+    if (value == 0) {
+      _stackDepth.remove(tid); // back at top level, drop entry (thread-ids may come and go)
+    }
+  }
+
+  // log-level may have been disabled at run-time in between
+  if (!ENABLE_LOG_LEVELS.logLevel_FUNCTION) {
+    return;
   }
 
   QString stackDepth("");
@@ -1088,18 +1280,22 @@ SimpleQtLoggerFunc::SimpleQtLoggerFunc(const QString& text, const QString& funct
   , _functionName(functionName)
   , _fileName(fileName)
   , _lineNumber(lineNumber)
+  , _depthIncremented(false)
 {
   // qDebug("SimpleQtLoggerFunc::SimpleQtLoggerFunc");
-  if (ENABLE_SQTL_LOG_LEVEL_FUNCTION && ENABLE_LOG_LEVELS.logLevel_FUNCTION) {
-    SimpleQtLogger::getInstance()->logFuncBegin(_text, _functionName, _fileName, _lineNumber);
+  SimpleQtLogger* logger = SimpleQtLogger::getInstance();
+  if (ENABLE_SQTL_LOG_LEVEL_FUNCTION && ENABLE_LOG_LEVELS.logLevel_FUNCTION && logger) {
+    _depthIncremented = logger->logFuncBegin(_text, _functionName, _fileName, _lineNumber);
   }
 }
 
 SimpleQtLoggerFunc::~SimpleQtLoggerFunc()
 {
   // qDebug("SimpleQtLoggerFunc::~SimpleQtLoggerFunc");
-  if (ENABLE_SQTL_LOG_LEVEL_FUNCTION && ENABLE_LOG_LEVELS.logLevel_FUNCTION) {
-    SimpleQtLogger::getInstance()->logFuncEnd(_text, _functionName, _fileName, _lineNumber);
+  // decide on the state at construction time, not on the current run-time flags, to keep begin/end balanced
+  SimpleQtLogger* logger = SimpleQtLogger::getInstance();
+  if (_depthIncremented && logger) {
+    logger->logFuncEnd(_text, _functionName, _fileName, _lineNumber);
   }
 }
 #endif

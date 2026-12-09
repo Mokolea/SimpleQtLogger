@@ -1,4 +1,4 @@
-# SimpleQtLogger [![Build Status](https://travis-ci.org/Mokolea/SimpleQtLogger.svg)](https://travis-ci.org/Mokolea/SimpleQtLogger)
+# SimpleQtLogger [![CI](https://github.com/Mokolea/SimpleQtLogger/actions/workflows/ci.yml/badge.svg)](https://github.com/Mokolea/SimpleQtLogger/actions/workflows/ci.yml)
 
 Simple rolling file logger for C++ applications using the [Qt Framework](https://doc.qt.io).
 
@@ -16,15 +16,57 @@ Simple rolling file logger for C++ applications using the [Qt Framework](https:/
     - console, colored (ANSI escape codes)
     - qDebug
     - signal (forwarding)
-    - syslog (Linux only)
+    - syslog (Linux; macOS via os_log)
  - log-levels, function-log (stack-trace)
  - log-filters using regular expressions (needs Qt 5.0)
  - thread-safe use of log-macros
  - specify log-format
  - log-file encoding: utf-8
- 
+ - Qt message handler: `qDebug()`, `qWarning()`, ... and QML/JS `console.log()`, ... to the sinks (needs Qt 5.0)
+
 ## Usage
 Just see the comments in [simpleQtLogger.h](simpleQtLogger.h) and the [examples](examples).
+
+## Qt Quick / QML
+The library needs only Qt Core, so it works the same in Qt Quick (`QGuiApplication`) and Qt Widgets applications. To get the messages of QML/JS `console.*()` (and of `qDebug()`, `qWarning()`, ... in C++) into the log, install the message handler after creating the logger:
+```cpp
+simpleqtlogger::SimpleQtLogger::createInstance(qApp)->setLogFileName("app.log", 10*1024*1024, 20);
+simpleqtlogger::SimpleQtLogger::installMessageHandler();
+simpleqtlogger::ENABLE_LOG_LEVELS.logLevel_DEBUG = true; // console.log() and qDebug() are DEBUG
+```
+
+| Qt message | QML/JS | Log-level |
+| :--- | :--- | :--- |
+| `qDebug()` | `console.debug()`, `console.log()` | DEBUG |
+| `qInfo()` | `console.info()` | INFO |
+| `qWarning()` | `console.warn()`, QML warnings | WARNING |
+| `qCritical()` | `console.error()` | ERROR |
+| `qFatal()` | - | FATAL |
+
+`<FUNC>`, `<FILE>` and `<LINE>` are only set in debug builds (or with `QT_MESSAGELOGCONTEXT`). For QML, `<FILE>` is the URL of the `.qml` file. SimpleQtLogger's own Qt messages (qDebug sink, log-file state), and messages while there is no logger instance, go to the previous message handler. `uninstallMessageHandler()` restores it.
+
+To show log messages in a QML view, connect the signal sink (`connectSinkSignalLog()`) to a C++ object that exposes them to QML, e.g. as a list model.
+
+## Tests
+Unit tests (Qt Test) are in [tests](tests), with a list of what they cover.
+
+## Log-levels in the syslog sink
+The syslog sink writes to the system log: on Linux through `syslog()` (journald), on macOS 10.12+ through `os_log` (unified log, shown in Console.app and by `log`). The log-levels map as follows:
+
+| Log-level | Macro | \<LL\> | Linux: syslog priority | macOS: os_log type |
+| :--- | :--- | :---: | :--- | :--- |
+| FATAL | `L_FATAL` | ! | `LOG_CRIT` (2) | Fault |
+| ERROR | `L_ERROR` | E | `LOG_ERR` (3) | Error |
+| WARNING | `L_WARN` | W | `LOG_WARNING` (4) | Default |
+| NOTE | `L_NOTE` | N | `LOG_NOTICE` (5) | Default |
+| INFO | `L_INFO` | I | `LOG_INFO` (6) | Info |
+| DEBUG | `L_DEBUG` | D | `LOG_DEBUG` (7) | Debug |
+| FUNCTION | `L_FUNC` | F | `LOG_INFO` (6) | Info |
+| INTERNAL | - | - | `LOG_INFO` (6) | Info |
+
+- Linux: show the messages with e.g. `journalctl -t <program-name>`, filter by priority with `-p`, e.g. `-p err` for FATAL and ERROR.
+- macOS: Console.app shows Info and Debug messages only with "Include Info Messages" / "Include Debug Messages" turned on. Debug messages are not stored, so they only show live, e.g. with `log stream --level debug --predicate 'process == "<program-name>"'`.
+- macOS before 10.12 uses `syslog()` with the Linux priorities.
 
 ## Log-format
 The following TAGs are available and expand to:
@@ -32,8 +74,7 @@ The following TAGs are available and expand to:
 | TAG | Description |
 | :--- | :--- |
 | \<TS\> | Time-stamp, "YYYY-MM-DD HH:MM:SS.SSS" |
-| \<TID\> | Thread-Id, 64bit value in hexadecimal |
-| \<TID32\> | Thread-Id, 32bit value in hexadecimal |
+| \<TID\> | Thread-Id in hexadecimal, as wide as a pointer: 16 digits on 64-bit, 8 digits on 32-bit platforms |
 | \<LL\> | Log-level, one character: '!', 'E', 'W', 'N', 'I', 'D' or 'F' |
 | \<TEXT\> | The log-message |
 | \<FUNC\> | Function-name |
@@ -96,7 +137,7 @@ Marios-iMac:Qt mario$ tail -Fn100 testSimpleQtLogger.log
 2015-10-05 17:27:26.530 [000070000019a000] [F] / _id='03' (run@../SimpleQtLogger/examples/TestSimpleQtLogger/task.cpp:114)
 2015-10-05 17:27:26.530 [00007fff7c63d000] [F] \ _id='03' (~WorkerThread@../SimpleQtLogger/examples/TestSimpleQtLogger/task.cpp:108)
 2015-10-05 17:27:26.530 [00007fff7c63d000] [F] / _id='03' (~WorkerThread@../SimpleQtLogger/examples/TestSimpleQtLogger/task.cpp:108)
-2015-10-05 17:27:27.883 [00007fff7c63d000] [-] Current log-file 'main' size=11964 (rotation-size=10000) --> rolling
+2015-10-05 17:27:27.883 [00007fff7c63d000] [-] Current log-file 'main' size=11964 (rotation-size=10240) --> rolling
 2015-10-05 17:27:27.898 [00007fff7c63d000] [-] Log-file 'main' rolling done (time elapsed: 15 ms)
 2015-10-05 17:27:28.935 [00007fff7c63d000] [F] \ (theEnd@../SimpleQtLogger/examples/TestSimpleQtLogger/task.cpp:67)
 2015-10-05 17:27:28.935 [00007fff7c63d000] [I] Bye bye (theEnd@../SimpleQtLogger/examples/TestSimpleQtLogger/task.cpp:68)

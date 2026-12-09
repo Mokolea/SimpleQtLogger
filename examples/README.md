@@ -1,4 +1,4 @@
-# SimpleQtLogger examples [![Build Status](https://travis-ci.org/Mokolea/SimpleQtLogger.svg)](https://travis-ci.org/Mokolea/SimpleQtLogger)
+# SimpleQtLogger examples [![CI](https://github.com/Mokolea/SimpleQtLogger/actions/workflows/ci.yml/badge.svg)](https://github.com/Mokolea/SimpleQtLogger/actions/workflows/ci.yml)
 
 Currently there are two examples showing the initialization and usage of the SimpleQtLogger.
 

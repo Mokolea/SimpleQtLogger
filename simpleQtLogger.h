@@ -15,12 +15,13 @@
       - console, colored (ANSI escape codes)
       - qDebug
       - signal (forwarding)
-      - syslog (Linux only)
+      - syslog (Linux; macOS via os_log)
    - log-levels, function-log (stack-trace)
    - log-filters using regular expressions (needs Qt 5.0)
    - thread-safe use of log-macros
    - specify log-format
    - log-file encoding: utf-8
+   - Qt message handler: qDebug(), qWarning(), ... and QML/JS console.log(), ... to the sinks (needs Qt 5.0)
 
   Restrictions:
    - log-file name has to end with: ".log"
@@ -30,13 +31,13 @@
   Usage:
    - moc has to be applied
    - create logger instance in main (set qApp as parent object) and initialize (example):
-      simpleqtlogger::SimpleQtLogger::createInstance(qApp)->setLogFileName("testSimpleQtLogger.log", 10*1000*1000, 20);
+      simpleqtlogger::SimpleQtLogger::createInstance(qApp)->setLogFileName("testSimpleQtLogger.log", 10*1024*1024, 20);
      or:
       simpleqtlogger::SimpleQtLogger::createInstance(qApp)->setLogFormat_file("<TS> [<LL>] <TEXT> (<FUNC>@<FILE>:<LINE>)", "<TS> [<LL>] <TEXT>");
-      simpleqtlogger::SimpleQtLogger::getInstance()->setLogFileName(QDir::home().filePath("Documents/Qt/testSimpleQtLoggerGui.log"), 10*1000, 10);
+      simpleqtlogger::SimpleQtLogger::getInstance()->setLogFileName(QDir::home().filePath("Documents/Qt/testSimpleQtLoggerGui.log"), 10*1024, 10);
      or with thread-id (default):
       simpleqtlogger::SimpleQtLogger::createInstance(qApp)->setLogFormat_file("<TS> [<TID>] [<LL>] <TEXT> (<FUNC>@<FILE>:<LINE>)", "<TS> [<TID>] [<LL>] <TEXT>");
-      simpleqtlogger::SimpleQtLogger::getInstance()->setLogFileName(QDir::home().filePath("Documents/Qt/testSimpleQtLoggerGui.log"), 10*1000, 10);
+      simpleqtlogger::SimpleQtLogger::getInstance()->setLogFileName(QDir::home().filePath("Documents/Qt/testSimpleQtLoggerGui.log"), 10*1024, 10);
    - enable sinks:
       simpleqtlogger::ENABLE_LOG_SINK_FILE = true;
       simpleqtlogger::ENABLE_LOG_SINK_CONSOLE = false;
@@ -53,50 +54,92 @@
       simpleqtlogger::SimpleQtLogger::getInstance()->setLogLevels_file(simpleqtlogger::ENABLE_LOG_LEVELS);
    - set log-filters using regular expressions (needs Qt 5.0):
       simpleqtlogger::SimpleQtLogger::getInstance()->addLogFilter_file(QRegularExpression("..."));
+   - forward Qt messages (qDebug(), qInfo(), qWarning(), qCritical(), qFatal()), also from QML/JS
+     (console.debug/log() --> DEBUG, console.info() --> INFO, console.warn() --> WARNING, console.error() --> ERROR),
+     to the sinks (needs Qt 5.0):
+      simpleqtlogger::SimpleQtLogger::installMessageHandler();
+      simpleqtlogger::ENABLE_LOG_LEVELS.logLevel_DEBUG = true; // qDebug() and console.log() are DEBUG
+     <FUNC>, <FILE> and <LINE> are only set in debug builds (or with QT_MESSAGELOGCONTEXT); for QML, <FILE> is the .qml URL.
+     SimpleQtLogger's own Qt messages (qDebug sink, log-file state) and messages while there is no logger instance
+     go to the previous message handler. uninstallMessageHandler() restores it.
    - set main task (widget) as parent object for the logger instance (example):
       simpleqtlogger::SimpleQtLogger::getInstance()->setParent(task);
    - see also main.cpp in examples, especially for how to use multiple log-files
 
   Info:
-   - log-level (enble/disable) on 3 layer: compile-time (hard), run-time (soft, global log-macros), run-time per sink
+   - log-level (enable/disable) on 3 layer: compile-time (hard), run-time (soft, global log-macros), run-time per sink
    - a message is only logged if the log-level is enabled in all 3 layers
 
   Log-format:
   The following TAGs are available and expand to:
    - <TS> --> Time-stamp, "YYYY-MM-DD HH:MM:SS.SSS"
-   - <TID> --> Thread-Id, 64bit value in hexadecimal
-   - <TID32> --> Thread-Id, 32bit value in hexadecimal
+   - <TID> --> Thread-Id in hexadecimal, as wide as a pointer: 16 digits on 64-bit, 8 digits on 32-bit platforms
    - <LL> --> Log-level, one character: '!', 'E', 'W', 'N', 'I', 'D' or 'F'
    - <TEXT> --> The log-message
    - <FUNC> --> Function-name
    - <FILE> --> File-name
    - <LINE> --> Line-number
 
-  TODO:
-   - enhance log-format (TAG <TEXT>) by adding a flexible layout configurable with pattern string
-   - trimming (removing of whitespace) selectable, at least for at the start of log-message
-   - idea: have messages optional prefixed with current stack-depth "...|" if ENABLE_FUNCTION_STACK_TRACE enabled --> maybe not
-   - provide to add/remove user defined sinks
-   - optimize function-log macro to not create a stack-object according to ENABLE_FUNCTION_STACK_TRACE
-   - enable pedantic-errors, check for no compiler warnings, use e.g.: -Wall -Wextra -Werror -pedantic-errors -Wwrite-strings
-   - maybe allow message-buffering, processing on idle-time
-   - maybe flush periodically on idle-time
-   - maybe do file rolling (check file size periodically) on idle-time
-   - maybe do all file-operations in worker-thread
+  Log-levels in the syslog sink (Linux: syslog priority, macOS 10.12+: os_log type):
+   - FATAL    --> LOG_CRIT (2),    Fault
+   - ERROR    --> LOG_ERR (3),     Error
+   - WARNING  --> LOG_WARNING (4), Default
+   - NOTE     --> LOG_NOTICE (5),  Default
+   - INFO     --> LOG_INFO (6),    Info
+   - DEBUG    --> LOG_DEBUG (7),   Debug (macOS: not stored, only shown live)
+   - FUNCTION --> LOG_INFO (6),    Info
+   - INTERNAL --> LOG_INFO (6),    Info
 
-  Done:
-   - add hexdump
-   - add log sink syslog to send messages to the system logger (Linux only)
-   - log forwarding by emitting a Qt signal
-   - think about environment variable to specify log-file directory, os independent solution
-      --> do it outside of SimpleQtLogger by using the QProcessEnvironment class
-   - have multiple log-files (sink rolling file appender) with different log-levels, rotation-size, ...
-   - set (enable/disable) log-levels per sink
-   - add different set of log macros to compose messages using stream operator
-   - continuous integration using Travis CI: created a .travis.yml
+  TODO list:
+   - log-format: fixed or maximum width per TAG, given in the TAG, e.g. <FUNC:-30> (left-aligned,
+     padded to 30) or <TEXT:120> (cut to 120, ending in "..." to show it was cut)
+   - log-format: indent the continuation lines of a multi-line <TEXT> (or escape the newlines),
+     so every log line starts with <TS>/<LL>
+   - log-format: option for <FILE> to show only the base name instead of the full path
+   - log-format: more TAGs, e.g. <TS> with selectable date format or UTC, <ELAPSED> (ms since start),
+     <PID>, <LEVEL> (long name like WARN, ERROR), <DEPTH> (function stack depth)
+   - make trimming of the log-message selectable for all sinks (console only has ENABLE_CONSOLE_TRIMMED),
+     at least for leading whitespace
+   - add and remove user-defined sinks (derived from Sink) at run-time
+   - LS_FUNC: don't format the text if function-logging is disabled at run-time
+   - roll the log-file as soon as the rotation-size is exceeded (count the bytes written),
+     not only on the next activity check
+   - ideas, maybe not:
+     - prefix messages with the current stack-depth ("...|") if ENABLE_FUNCTION_STACK_TRACE is enabled
+     - buffer messages and write them on idle-time (then also flush periodically)
+     - check the log-file size for rolling on idle-time instead of the timer
+     - do all file-operations in a worker-thread
+   - won't do:
+     - log-file directory from an environment variable: not part of SimpleQtLogger,
+       the application can use QProcessEnvironment
+
+  Done list (newest first):
+   - Qt message handler: forward qDebug(), qWarning(), ... and QML/JS console.*() to the sinks (installMessageHandler())
+   - continuous integration with GitHub Actions (Linux Qt 5/6, macOS Qt 6)
+   - debug builds warning-free with -Wall -Wextra -pedantic-errors -Wwrite-strings
+   - a single Sink::formatMessage() expands the log-format TAGs for all sinks
+   - TAG <TID32> removed; <TID> is correct on 32-bit platforms too (no sign-extension)
+   - Qt Test unit tests (tests/TestSimpleQtLoggerUnit)
+   - syslog sink also on macOS (os_log, unified log)
+   - retry opening the log-file on every activity check if it failed, e.g. during rolling
+   - a single activity-check timer per file-log, also if setLogFileName() is called again
+   - syslog connection opened only when the syslog sink is used
+   - function-log stack-depth stays balanced if the run-time flags change during a traced function
+   - logging after the logger is deleted is a no-op instead of a use-after-free
+   - Qt 6 support
+   - hexdump of a QByteArray: SimpleQtLogger::toHexdump()
+   - syslog sink to send messages to the system logger (Linux)
+   - log forwarding by emitting a Qt signal (signal sink)
+   - log-filters using regular expressions (needs Qt 5.0)
+   - multiple log-files (rolling file sinks) with different log-levels, rotation-size, ...
+   - log-levels enabled/disabled per sink
+   - continuous integration with Travis CI (.travis.yml, removed)
+   - LS_* macros to compose messages with the stream operator
 
   Tested using:
+   - Qt 6.12.0 macOS 15.8.3 (Apple clang 17.0.0, x86_64)
    - Qt 6.4.2 Debian 12 rc3 (GCC 12.2.0, x86_64)
+   - Qt 5.15.3 Ubuntu 22.04.5 LTS (GCC 11.4.0, x86_64)
    - Qt 5.12.8 Ubuntu 20.04.1 LTS (Focal Fossa)
    - Qt 5.6.0 (Community Open Source), Clang 7.3 (Apple) 64 bit
    - Qt 5.4.2 (Community Open Source), Clang 6.0 (Apple) 64 bit
@@ -119,15 +162,26 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QMap>
+#include <QTimer>
 #if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
 #include <QRegularExpression>
 #endif
-#ifdef Q_OS_LINUX
-#include <syslog.h>
+// Sink syslog is available on Linux (journald) and Darwin/macOS (unified log, Console.app)
+#if defined(Q_OS_LINUX) || defined(Q_OS_DARWIN)
+#  define SQTL_SYSLOG_AVAILABLE
+#  include <syslog.h>
+#endif
+// On macOS 10.12+ the syslog sink uses os_log, so FATAL/ERROR get the unified log types Fault/Error (Console.app)
+#ifdef Q_OS_DARWIN
+#  include <AvailabilityMacros.h>
+#  if defined(MAC_OS_X_VERSION_MIN_REQUIRED) && (MAC_OS_X_VERSION_MIN_REQUIRED >= 101200)
+#    define SQTL_SYSLOG_USE_OSLOG
+#    include <os/log.h>
+#  endif
 #endif
 
-#define SQTL_VERSION_STR   "1.3.2"
-#define SQTL_VERSION       0x010302   // Version is: (major << 16) + (minor << 8) + patch
+#define SQTL_VERSION_STR   "1.5.0"
+#define SQTL_VERSION       0x010500   // Version is: (major << 16) + (minor << 8) + patch
 // SQTL_VERSION_CHECK can be used like: #if (SQTL_VERSION >= SQTL_VERSION_CHECK(1, 3, 0))
 #define SQTL_VERSION_CHECK(major,minor,patch)   ((major<<16)|(minor<<8)|(patch))
 
@@ -145,7 +199,7 @@
 #  define ENABLE_SQTL_LOG_SINK_SIGNAL    1   // 1: enable, 0: disable; log forwarding by emitting a Qt signal
 #endif
 #ifndef ENABLE_SQTL_LOG_SINK_SYSLOG
-#ifdef Q_OS_LINUX
+#ifdef SQTL_SYSLOG_AVAILABLE
 #  define ENABLE_SQTL_LOG_SINK_SYSLOG    1   // 1: enable, 0: disable; log to the system logger
 #else
 #  define ENABLE_SQTL_LOG_SINK_SYSLOG    0
@@ -269,9 +323,9 @@ extern bool ENABLE_LOG_SINK_QDEBUG;  // Log-sink: true: enable, false: disable, 
 extern bool ENABLE_LOG_SINK_SIGNAL;  // Log-sink: true: enable, false: disable, default: false
 extern bool ENABLE_LOG_SINK_SYSLOG;  // Log-sink: true: enable, false: disable, default: false
 
-#ifdef Q_OS_LINUX
-extern QString NAME_LOG_SINK_SYSLOG; // String is prepended to every message. If empty, the program name is used.
-extern int FACILITY_LOG_SINK_SYSLOG; // Used to specify what type of program is logging the message.
+#ifdef SQTL_SYSLOG_AVAILABLE
+extern QString NAME_LOG_SINK_SYSLOG; // String is prepended to every message. If empty, the program name is used. macOS (os_log): used as subsystem, if empty the default log is used.
+extern int FACILITY_LOG_SINK_SYSLOG; // Used to specify what type of program is logging the message. macOS (os_log): ignored.
 #endif
 
 // Log-level (adjust at run-time)
@@ -315,7 +369,8 @@ extern bool ENABLE_CONSOLE_LOG_FILE_STATE; // Console output log-file state: tru
 // Macro body
 #define SQTL_L_BODY(text,levelEnabledHard,levelEnabledSoft,level) \
   SQTL_MSVC_WARNING_SUPPRESS \
-  do { if(levelEnabledHard && levelEnabledSoft) simpleqtlogger::SimpleQtLogger::getInstance()->log(text, level, __FUNCTION__, __FILE__, __LINE__); } while(0) \
+  do { if(levelEnabledHard && levelEnabledSoft) { simpleqtlogger::SimpleQtLogger* _sqtl_logger_ = simpleqtlogger::SimpleQtLogger::getInstance(); \
+      if(_sqtl_logger_) _sqtl_logger_->log(text, level, __FUNCTION__, __FILE__, __LINE__); } } while(0) \
     SQTL_MSVC_WARNING_RESTORE
 
 // Use these macros (thread-safe) to have function-, filename and linenumber set correct
@@ -326,7 +381,7 @@ extern bool ENABLE_CONSOLE_LOG_FILE_STATE; // Console output log-file state: tru
 #define L_INFO(text)    SQTL_L_BODY(text,ENABLE_SQTL_LOG_LEVEL_INFO,simpleqtlogger::ENABLE_LOG_LEVELS.logLevel_INFO,simpleqtlogger::LogLevel_INFO)
 #define L_DEBUG(text)   SQTL_L_BODY(text,ENABLE_SQTL_LOG_LEVEL_DEBUG,simpleqtlogger::ENABLE_LOG_LEVELS.logLevel_DEBUG,simpleqtlogger::LogLevel_DEBUG)
 #if ENABLE_SQTL_LOG_LEVEL_FUNCTION > 0
-#define L_FUNC(text)    simpleqtlogger::SimpleQtLoggerFunc _simpleQtLoggerFunc_(text, __FUNCTION__, __FILE__, __LINE__)
+#define L_FUNC(text)    simpleqtlogger::SimpleQtLoggerFunc _sqtl_func_(text, __FUNCTION__, __FILE__, __LINE__)
 #else
 #define L_FUNC(text)    /* nop */
 #endif
@@ -334,8 +389,9 @@ extern bool ENABLE_CONSOLE_LOG_FILE_STATE; // Console output log-file state: tru
 // Macro body
 #define SQTL_LS_BODY(text,levelEnabledHard,levelEnabledSoft,level) \
   SQTL_MSVC_WARNING_SUPPRESS \
-  do { if(levelEnabledHard && levelEnabledSoft) { QString s; QTextStream ts(&s); ts << text; \
-      simpleqtlogger::SimpleQtLogger::getInstance()->log(s, level, __FUNCTION__, __FILE__, __LINE__); } } while(0) \
+  do { if(levelEnabledHard && levelEnabledSoft) { simpleqtlogger::SimpleQtLogger* _sqtl_logger_ = simpleqtlogger::SimpleQtLogger::getInstance(); \
+      if(_sqtl_logger_) { QString _sqtl_s_; QTextStream _sqtl_ts_(&_sqtl_s_); _sqtl_ts_ << text; \
+        _sqtl_logger_->log(_sqtl_s_, level, __FUNCTION__, __FILE__, __LINE__); } } } while(0) \
     SQTL_MSVC_WARNING_RESTORE
 
 // Support use of streaming operators
@@ -346,7 +402,7 @@ extern bool ENABLE_CONSOLE_LOG_FILE_STATE; // Console output log-file state: tru
 #define LS_INFO(text)    SQTL_LS_BODY(text,ENABLE_SQTL_LOG_LEVEL_INFO,simpleqtlogger::ENABLE_LOG_LEVELS.logLevel_INFO,simpleqtlogger::LogLevel_INFO)
 #define LS_DEBUG(text)   SQTL_LS_BODY(text,ENABLE_SQTL_LOG_LEVEL_DEBUG,simpleqtlogger::ENABLE_LOG_LEVELS.logLevel_DEBUG,simpleqtlogger::LogLevel_DEBUG)
 #if ENABLE_SQTL_LOG_LEVEL_FUNCTION > 0
-#define LS_FUNC(text)    QString _s_; { QTextStream ts(&_s_); ts << text; } simpleqtlogger::SimpleQtLoggerFunc _simpleQtLoggerFunc_(_s_, __FUNCTION__, __FILE__, __LINE__)
+#define LS_FUNC(text)    QString _sqtl_func_s_; { QTextStream _sqtl_func_ts_(&_sqtl_func_s_); _sqtl_func_ts_ << text; } simpleqtlogger::SimpleQtLoggerFunc _sqtl_func_(_sqtl_func_s_, __FUNCTION__, __FILE__, __LINE__)
 #else
 #define LS_FUNC(text)    /* nop */
 #endif
@@ -369,8 +425,8 @@ class Sink : public QObject
 #endif
 
   protected:
-    QString getLogFormat() const;
-    QString getLogFormatInt() const;
+    // Expand the TAGs of the log-format; LogLevel_INTERNAL uses the internal log-format (without <FUNC>, <FILE>, <LINE>) and is always trimmed
+    QString formatMessage(const QString& ts, const QString& tid, const QString& text, LogLevel logLevel, const QString& functionName, const QString& fileName, unsigned int lineNumber, bool trimmed = true, const QString& logFormatSuffix = QString()) const;
     bool checkLogLevelsEnabled(LogLevel logLevel) const;
     bool checkFilter(const QString& text) const;
 
@@ -419,6 +475,8 @@ class SinkFileLog : public Sink
     QFile* _logFile;
     bool _logFileActivity; // track log-file write (append) activity
     bool _startMessage;
+    QTimer* _activityCheckTimer; // single-shot, re-armed after each check; one per sink
+    bool _openFailed; // last open failed; retried on each activity check, warned once
 };
 
 // -------------------------------------------------------------------------------------------------
@@ -491,6 +549,16 @@ class SinkSyslogLog : public Sink
     explicit SinkSyslogLog(QObject* parent);
     virtual ~SinkSyslogLog();
 
+#ifdef SQTL_SYSLOG_AVAILABLE
+    // log-level mapping (see the table at the top of this file)
+    static int syslogPriority(LogLevel logLevel); // syslog() priority, used on Linux and macOS < 10.12
+#ifdef SQTL_SYSLOG_USE_OSLOG
+    static os_log_type_t osLogType(LogLevel logLevel); // os_log type, used on macOS 10.12+
+#endif
+#endif
+    bool isOpened() const; // openlog() / os_log_create() called
+    QByteArray ident() const; // NAME_LOG_SINK_SYSLOG, as copied when opened
+
   private slots:
     void slotLog(const QString& ts, const QString& tid, const QString& text, LogLevel logLevel, const QString& functionName, const QString& fileName, unsigned int lineNumber);
 
@@ -498,6 +566,12 @@ class SinkSyslogLog : public Sink
     // implicitly implemented, not to be used
     SinkSyslogLog(const SinkSyslogLog&);
     SinkSyslogLog& operator=(const SinkSyslogLog&);
+
+    bool _opened; // openlog() / os_log_create() called (lazily, on first message sent to syslog)
+    QByteArray _ident; // openlog() keeps the pointer, so the string has to outlive the syslog connection
+#ifdef SQTL_SYSLOG_USE_OSLOG
+    os_log_t _osLog; // os_log handle, valid if _opened (lives as long as the process)
+#endif
 };
 
 // -------------------------------------------------------------------------------------------------
@@ -552,10 +626,18 @@ class SimpleQtLogger : public QObject
     static QString threadId();
     static QString toHexdump(const QByteArray& ba);
 
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 0, 0))
+    // Qt message handler: forward Qt messages (qDebug(), qInfo(), qWarning(), qCritical(), qFatal(), also QML/JS console.*()) to the sinks
+    static void installMessageHandler(); // the previous handler gets the messages while no logger instance exists, and SimpleQtLogger's own diagnostics
+    static void uninstallMessageHandler(); // restores the previous handler
+    static bool isMessageHandlerInstalled();
+    static LogLevel logLevelFromMsgType(QtMsgType type); // QtDebugMsg: DEBUG, QtInfoMsg: INFO, QtWarningMsg: WARNING, QtCriticalMsg: ERROR, QtFatalMsg: FATAL
+#endif
+
     // log-functions used by log-macros are thread-safe
     void log(const QString& text, LogLevel logLevel, const QString& functionName, const char* fileName, unsigned int lineNumber);
 #if ENABLE_SQTL_LOG_LEVEL_FUNCTION > 0
-    void logFuncBegin(const QString& text, const QString& functionName, const QString& fileName, unsigned int lineNumber);
+    bool logFuncBegin(const QString& text, const QString& functionName, const QString& fileName, unsigned int lineNumber); // returns true if the stack-depth was incremented
     void logFuncEnd(const QString& text, const QString& functionName, const QString& fileName, unsigned int lineNumber);
 #endif
 
@@ -573,13 +655,13 @@ class SimpleQtLogger : public QObject
     SinkConsoleLog* _sinkConsoleLog;
     SinkQDebugLog* _sinkQDebugLog;
     SinkSignalLog* _sinkSignalLog;
-#ifdef Q_OS_LINUX
+#ifdef SQTL_SYSLOG_AVAILABLE
     SinkSyslogLog* _sinkSyslogLog;
 #endif
     QMap<QString, SinkFileLog*> _sinkFileLogMap;
 
     QMutex _mutex;
-    QMap<unsigned long long int, unsigned int> _stackDepth; // current stack-depth per thread-id for function-log
+    QMap<quintptr, unsigned int> _stackDepth; // current stack-depth per thread-id for function-log
 };
 
 // -------------------------------------------------------------------------------------------------
@@ -601,6 +683,7 @@ class SimpleQtLoggerFunc
     QString _functionName;
     QString _fileName;
     unsigned int _lineNumber;
+    bool _depthIncremented; // logFuncEnd only if logFuncBegin incremented the stack-depth (keeps begin/end balanced)
 };
 
 #endif

@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-qt6
+            os: ubuntu-24.04
+            packages: qt6-base-dev qmake6
+            qmake: qmake6
+          - name: linux-qt5
+            os: ubuntu-22.04
+            packages: qtbase5-dev qt5-qmake
+            qmake: /usr/lib/qt5/bin/qmake
+          - name: macos-qt6
+            os: macos-latest
+            qmake: qmake
+
+    env:
+      QMAKE: ${{ matrix.qmake }}
+      # debug builds add -Wall -Wextra -pedantic-errors -Wwrite-strings, make warnings fail the build
+      QMAKE_ARGS: CONFIG+=debug QMAKE_CXXFLAGS_DEBUG+=-Werror
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Qt (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ${{ matrix.packages }}
+
+      - name: Install Qt (macOS)
+        if: runner.os == 'macOS'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.*'
+          cache: true
+
+      - name: Qt version
+        run: $QMAKE -v
+
+      - name: Unit tests
+        run: |
+          mkdir -p tests/build-unit && cd tests/build-unit
+          $QMAKE $QMAKE_ARGS ../TestSimpleQtLoggerUnit
+          make -j4
+          ./TestSimpleQtLoggerUnit
+
+      - name: Console example (run 3 times, check log-file rolling)
+        run: |
+          mkdir -p examples/build-console && cd examples/build-console
+          $QMAKE $QMAKE_ARGS ../TestSimpleQtLogger
+          make -j4
+          for i in 1 2 3; do ./TestSimpleQtLogger; echo "- run $i done"; done
+          ls -l testSimpleQtLogger*.log
+          for n in 01 02 03; do test -f "testSimpleQtLogger_$n.log"; done
+
+      - name: GUI example (build only)
+        run: |
+          mkdir -p examples/build-gui && cd examples/build-gui
+          $QMAKE $QMAKE_ARGS ../TestSimpleQtLoggerGui
+          make -j4
