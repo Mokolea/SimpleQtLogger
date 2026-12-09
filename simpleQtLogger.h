@@ -105,6 +105,7 @@
        the application can use QProcessEnvironment
 
   Done list (newest first):
+   - continuous integration with GitHub Actions (Linux Qt 5/6, macOS Qt 6)
    - debug builds warning-free with -Wall -Wextra -pedantic-errors -Wwrite-strings
    - a single Sink::formatMessage() expands the log-format TAGs for all sinks
    - TAG <TID32> removed; <TID> is correct on 32-bit platforms too (no sign-extension)
@@ -122,7 +123,7 @@
    - log-filters using regular expressions (needs Qt 5.0)
    - multiple log-files (rolling file sinks) with different log-levels, rotation-size, ...
    - log-levels enabled/disabled per sink
-   - continuous integration with Travis CI (.travis.yml, legacy, no longer used)
+   - continuous integration with Travis CI (.travis.yml, removed)
    - LS_* macros to compose messages with the stream operator
 
   Tested using:

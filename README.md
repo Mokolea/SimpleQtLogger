@@ -1,4 +1,4 @@
-# SimpleQtLogger [![Build Status](https://travis-ci.org/Mokolea/SimpleQtLogger.svg)](https://travis-ci.org/Mokolea/SimpleQtLogger)
+# SimpleQtLogger [![CI](https://github.com/Mokolea/SimpleQtLogger/actions/workflows/ci.yml/badge.svg)](https://github.com/Mokolea/SimpleQtLogger/actions/workflows/ci.yml)
 
 Simple rolling file logger for C++ applications using the [Qt Framework](https://doc.qt.io).
 
